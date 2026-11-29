@@ -3216,6 +3216,9 @@ impl Root {
             self.nav_history.remove(0);
         }
         self.nav = nav;
+        if let Some(drag) = self.active_settings_slider.take() {
+            (drag.commit)(self, cx);
+        }
         self.nav_transition_seq = self.nav_transition_seq.wrapping_add(1);
         crate::experience3::clear_selection();
         if matches!(nav, Nav::Lyrics) {
@@ -3269,6 +3272,9 @@ impl Root {
         };
         let nav = self.nav_history.pop().unwrap_or(fallback);
         self.nav = nav;
+        if let Some(drag) = self.active_settings_slider.take() {
+            (drag.commit)(self, cx);
+        }
         self.nav_transition_seq = self.nav_transition_seq.wrapping_add(1);
         crate::experience3::clear_selection();
         self.on_nav_changed(cx);

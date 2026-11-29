@@ -9,8 +9,20 @@ use std::sync::{Arc, Mutex};
 
 static OPEN_SELECT: AtomicU8 = AtomicU8::new(0);
 
-type SliderPreview = fn(&mut Root, f32, &mut Context<Root>);
-type SliderCommit = fn(&mut Root, &mut Context<Root>);
+pub(crate) type SliderPreview = fn(&mut Root, f32, &mut Context<Root>);
+pub(crate) type SliderCommit = fn(&mut Root, &mut Context<Root>);
+
+/// 窗口级设置滑块拖拽状态：锁定按下时的轨道横向范围，避免光标微偏离轨道即断触。
+#[derive(Clone, Copy)]
+pub(crate) struct ActiveSliderDrag {
+    pub left: f32,
+    pub width: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub preview: SliderPreview,
+    pub commit: SliderCommit,
+}
 
 fn text(root: &Root, zh: &str, en: &str) -> String {
     if root.language.resolved().is_zh() {
@@ -649,24 +661,29 @@ fn select_row(
         .into_any_element()
 }
 
-fn slider_value_at(
-    bounds: &Arc<Mutex<Option<gpui::Bounds<gpui::Pixels>>>>,
+pub(crate) fn slider_value_from_rect(
+    left: f32,
+    width: f32,
     x: f32,
     min: f32,
     max: f32,
     step: f32,
 ) -> Option<f32> {
-    let (left, width) = bounds
-        .lock()
-        .ok()
-        .and_then(|slot| slot.map(|rect| (f32::from(rect.left()), f32::from(rect.size.width))))?;
     if width <= 1.0 {
         return None;
     }
     let ratio = ((x - left) / width).clamp(0.0, 1.0);
     let raw = min + ratio * (max - min);
     let step = step.max(f32::EPSILON);
-    Some(((raw - min) / step).round() * step + min)
+    Some((((raw - min) / step).round() * step + min).clamp(min, max))
+}
+
+fn slider_rect(bounds: &Arc<Mutex<Option<gpui::Bounds<gpui::Pixels>>>>) -> Option<(f32, f32)> {
+    bounds
+        .lock()
+        .ok()
+        .and_then(|slot| slot.map(|rect| (f32::from(rect.left()), f32::from(rect.size.width))))
+        .filter(|(_left, width)| *width > 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,25 +789,39 @@ fn slider_row(
                                 |_bounds, _state, _window, _cx| {},
                             )
                             .absolute()
-                            .size_full(),
+                            .inset_0(),
                         ),
                 )
                 .child(
                     div()
+                        .id((id, 1u32))
                         .absolute()
-                        .size_full()
+                        .inset_0()
+                        .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |root, event: &MouseDownEvent, _window, cx| {
                                 cx.stop_propagation();
-                                if let Some(next) = slider_value_at(
-                                    &bounds_for_down,
-                                    f32::from(event.position.x),
-                                    min,
-                                    max,
-                                    step,
-                                ) {
-                                    preview(root, next, cx);
+                                if let Some((left, width)) = slider_rect(&bounds_for_down) {
+                                    root.active_settings_slider = Some(ActiveSliderDrag {
+                                        left,
+                                        width,
+                                        min,
+                                        max,
+                                        step,
+                                        preview,
+                                        commit,
+                                    });
+                                    if let Some(next) = slider_value_from_rect(
+                                        left,
+                                        width,
+                                        f32::from(event.position.x),
+                                        min,
+                                        max,
+                                        step,
+                                    ) {
+                                        preview(root, next, cx);
+                                    }
                                 }
                             }),
                         )
@@ -799,21 +830,42 @@ fn slider_row(
                                 if event.pressed_button != Some(MouseButton::Left) {
                                     return;
                                 }
-                                if let Some(next) = slider_value_at(
-                                    &bounds_for_move,
-                                    f32::from(event.position.x),
-                                    min,
-                                    max,
-                                    step,
-                                ) {
-                                    preview(root, next, cx);
+                                if let Some(drag) = root.active_settings_slider {
+                                    if let Some(next) = slider_value_from_rect(
+                                        drag.left,
+                                        drag.width,
+                                        f32::from(event.position.x),
+                                        drag.min,
+                                        drag.max,
+                                        drag.step,
+                                    ) {
+                                        (drag.preview)(root, next, cx);
+                                    }
+                                    return;
+                                }
+                                if let Some((left, width)) = slider_rect(&bounds_for_move) {
+                                    if let Some(next) = slider_value_from_rect(
+                                        left,
+                                        width,
+                                        f32::from(event.position.x),
+                                        min,
+                                        max,
+                                        step,
+                                    ) {
+                                        preview(root, next, cx);
+                                    }
                                 }
                             },
                         ))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(move |root, _event, _window, cx| {
-                                commit(root, cx);
+                                cx.stop_propagation();
+                                if let Some(drag) = root.active_settings_slider.take() {
+                                    (drag.commit)(root, cx);
+                                } else {
+                                    commit(root, cx);
+                                }
                             }),
                         ),
                 ),
@@ -3121,5 +3173,30 @@ pub(crate) fn settings_view(root: &Root, window: &Window, cx: &mut Context<Root>
         SettingsSection::Lyrics => lyrics_view(root, viewport_w, cx),
         SettingsSection::Storage => storage_view(root, viewport_w, cx),
         SettingsSection::About => about_view(root, viewport_w, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_value_from_rect;
+
+    #[test]
+    fn slider_math_clamps_and_snaps_to_step() {
+        assert_eq!(
+            slider_value_from_rect(100.0, 200.0, 50.0, 12.0, 20.0, 1.0),
+            Some(12.0)
+        );
+        assert_eq!(
+            slider_value_from_rect(100.0, 200.0, 350.0, 12.0, 20.0, 1.0),
+            Some(20.0)
+        );
+        assert_eq!(
+            slider_value_from_rect(100.0, 200.0, 200.0, 12.0, 20.0, 1.0),
+            Some(16.0)
+        );
+        assert_eq!(
+            slider_value_from_rect(100.0, 0.0, 120.0, 12.0, 20.0, 1.0),
+            None
+        );
     }
 }

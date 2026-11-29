@@ -273,6 +273,7 @@ pub struct Root {
     pub settings_section: SettingsSection,
     pub update_state: UpdateState,
     pub update_progress: String,
+    pub(crate) active_settings_slider: Option<crate::views::settings::ActiveSliderDrag>,
     pub session: Option<Session>,
     pub queue: Queue,
     pub queue_origin: QueueOrigin,
@@ -590,6 +591,7 @@ impl Root {
             },
             update_state: UpdateState::Idle,
             update_progress: String::new(),
+            active_settings_slider: None,
             session: Some(session),
             queue,
             queue_origin: QueueOrigin::None,
@@ -1573,13 +1575,46 @@ impl Render for Root {
                 }),
             )
             .on_mouse_move(
-                cx.listener(|root, _event: &gpui::MouseMoveEvent, _window, cx| {
+                cx.listener(|root, event: &gpui::MouseMoveEvent, _window, cx| {
+                    if let Some(drag) = root.active_settings_slider {
+                        if event.pressed_button == Some(gpui::MouseButton::Left) {
+                            if let Some(next) = crate::views::settings::slider_value_from_rect(
+                                drag.left,
+                                drag.width,
+                                f32::from(event.position.x),
+                                drag.min,
+                                drag.max,
+                                drag.step,
+                            ) {
+                                (drag.preview)(root, next, cx);
+                            }
+                        } else {
+                            root.active_settings_slider = None;
+                            (drag.commit)(root, cx);
+                        }
+                    }
                     if root.window_mode == theme::WindowMode::Fullscreen {
                         root.fullscreen_last_interaction = std::time::Instant::now();
                         if !root.fullscreen_controls_visible {
                             root.fullscreen_controls_visible = true;
                             cx.notify();
                         }
+                    }
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|root, _event, _window, cx| {
+                    if let Some(drag) = root.active_settings_slider.take() {
+                        (drag.commit)(root, cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|root, _event, _window, cx| {
+                    if let Some(drag) = root.active_settings_slider.take() {
+                        (drag.commit)(root, cx);
                     }
                 }),
             )

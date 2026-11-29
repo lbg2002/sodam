@@ -2,7 +2,8 @@
 
 use super::scenes::retry_button;
 use super::*;
-use gpui::{Animation, AnimationExt};
+use gpui::{img, Animation, AnimationExt};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// 判断当前音频流是否为试听片段（严禁将试听伪装成完整歌曲）。
@@ -1401,9 +1402,707 @@ pub(crate) fn lyrics_view(root: &Root, window: &Window, cx: &mut Context<Root>) 
         .into_any_element()
 }
 
-/// 全屏沉浸模式视图：隐藏侧边栏与系统标题栏，封面、歌词与封面衍生水墨渐变成为视觉中心。
-///
-/// 进度条位于歌词区下方、底部播放控制栏上方；支持鼠标拖动窗口、悬停/点击唤出控制栏与 Esc 退出。
+fn stable_anim_id(track_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    track_id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 黑胶唱盘视觉舞台：外圈透明玻璃光环 + 60fps 旋转黑胶盘面 + 圆形专辑封面 + 动态唱针。
+fn vinyl_turntable(
+    track_id: &str,
+    cover_path: Option<PathBuf>,
+    disc_size: f32,
+    is_playing: bool,
+    spin_enabled: bool,
+) -> AnyElement {
+    let halo_size = disc_size + 22.0;
+    let cover_d = disc_size * 0.58;
+    let arm_box = (disc_size * 0.46).clamp(112.0, 178.0);
+    let top_offset = (arm_box * 0.24).max(34.0);
+    let spinning = is_playing && spin_enabled && theme::motion_enabled();
+    let arm_angle = if is_playing && spin_enabled {
+        0.0_f32
+    } else {
+        -0.38_f32
+    };
+
+    let groove_overlay = svg()
+        .path(icons::path("vinyl-disc"))
+        .size(px(disc_size))
+        .text_color(theme::rgba_alpha(gpui::rgb(0xffffff), 0.78));
+
+    let groove_layer = if spinning {
+        groove_overlay
+            .with_animation(
+                ("vinyl-spin", stable_anim_id(track_id)),
+                Animation::new(Duration::from_secs(20)).repeat(),
+                |el, delta| {
+                    el.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta)))
+                },
+            )
+            .into_any_element()
+    } else {
+        groove_overlay.into_any_element()
+    };
+
+    let center_art = div()
+        .size(px(cover_d))
+        .rounded(px(cover_d / 2.0))
+        .overflow_hidden()
+        .border_3()
+        .border_color(gpui::rgb(0x0b0d12))
+        .shadow_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::rgb(0x1b2029))
+        .child(match cover_path.filter(|p| p.exists()) {
+            Some(path) => img(path)
+                .size_full()
+                .rounded_full()
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element(),
+            None => svg()
+                .path(icons::path("music"))
+                .size(px((cover_d * 0.34).max(28.0)))
+                .text_color(theme::rgba_alpha(gpui::rgb(0xffffff), 0.45))
+                .into_any_element(),
+        });
+
+    let vinyl_disc = div()
+        .relative()
+        .size(px(disc_size))
+        .rounded(px(disc_size / 2.0))
+        .bg(gpui::rgb(0x101217))
+        .border_2()
+        .border_color(theme::rgba_alpha(gpui::rgb(0xffffff), 0.10))
+        .shadow_lg()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().absolute().inset_0().child(groove_layer))
+        .child(center_art);
+
+    let tonearm = div()
+        .absolute()
+        .top(px(top_offset - arm_box * 0.56))
+        .left(px((halo_size - arm_box) * 0.5))
+        .size(px(arm_box))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(icons::path("vinyl-tonearm"))
+                .size(px(arm_box))
+                .text_color(gpui::white())
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(arm_angle))),
+        );
+
+    div()
+        .relative()
+        .w(px(halo_size))
+        .h(px(halo_size + top_offset))
+        .flex_none()
+        .child(
+            div()
+                .absolute()
+                .top(px(top_offset))
+                .left(px(0.0))
+                .size(px(halo_size))
+                .rounded(px(halo_size / 2.0))
+                .bg(theme::rgba_alpha(gpui::rgb(0xffffff), 0.05))
+                .border_1()
+                .border_color(theme::rgba_alpha(gpui::rgb(0xffffff), 0.09))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(vinyl_disc),
+        )
+        .child(tonearm)
+        .into_any_element()
+}
+
+fn immersive_tab_pill(
+    id: &'static str,
+    label: String,
+    active: bool,
+    cx: &mut Context<Root>,
+    on_click: impl Fn(&mut Root, &ClickEvent, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px(px(theme::space::MD))
+        .py(px(5.0))
+        .rounded(px(theme::radius::PILL))
+        .bg(if active {
+            theme::rgba_alpha(theme::text(), 0.14)
+        } else {
+            gpui::transparent_black().into()
+        })
+        .text_size(theme::Text::Small.size())
+        .font_weight(if active {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        })
+        .text_color(if active {
+            theme::text()
+        } else {
+            theme::text_muted()
+        })
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(theme::rgba_alpha(theme::text(), 0.10))
+                .text_color(theme::text())
+        })
+        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(on_click))
+        .child(label)
+        .into_any_element()
+}
+
+fn immersive_track_info_panel(
+    root: &Root,
+    track: &sodam_core::models::TrackItem,
+    snapshot: &sodam_core::audio::PlaybackSnapshot,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let provider = sodam_core::models::MusicProvider::from_track_id(&track.id);
+    let source_name = root.tr(provider.name_zh()).to_string();
+    let liked = root.liked_ids.contains(&track.id);
+    let downloaded = root.downloaded_ids.contains(&track.id);
+    let quality = if snapshot.quality.trim().is_empty() {
+        root.tr("标准音质").to_string()
+    } else {
+        snapshot.quality.clone()
+    };
+    let duration = format_mm_ss(snapshot.duration_seconds.max(track.duration_seconds as f64));
+    let info_row = |label: String, value: String| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::space::MD))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(theme::rgba_alpha(theme::text(), 0.06))
+            .child(
+                div()
+                    .text_size(theme::Text::Small.size())
+                    .text_color(theme::text_muted())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(theme::Text::Small.size())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .truncate()
+                    .child(value),
+            )
+    };
+
+    let track_for_like = track.clone();
+    let track_for_dl = track.clone();
+    let track_for_lyric = track.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::space::MD))
+        .p(px(theme::space::LG))
+        .rounded(px(theme::radius::CARD))
+        .bg(theme::rgba_alpha(theme::text(), 0.05))
+        .border_1()
+        .border_color(theme::rgba_alpha(theme::text(), 0.08))
+        .child(info_row(root.tr("歌手").to_string(), track.artist.clone()))
+        .child(info_row(
+            root.tr("专辑").to_string(),
+            if track.album.trim().is_empty() {
+                "—".to_string()
+            } else {
+                track.album.clone()
+            },
+        ))
+        .child(info_row(root.tr("音源").to_string(), source_name))
+        .child(info_row(root.tr("音质与格式").to_string(), quality))
+        .child(info_row(root.tr("时长").to_string(), duration))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(theme::space::SM))
+                .pt(px(theme::space::XS))
+                .child(immersive_tab_pill(
+                    "fs-info-like",
+                    if liked {
+                        root.tr("已喜欢").to_string()
+                    } else {
+                        root.tr("喜欢这首歌").to_string()
+                    },
+                    liked,
+                    cx,
+                    move |root, _event, _window, cx| {
+                        cx.stop_propagation();
+                        root.toggle_like(track_for_like.clone(), cx);
+                    },
+                ))
+                .child(immersive_tab_pill(
+                    "fs-info-download",
+                    if downloaded {
+                        root.tr("已下载").to_string()
+                    } else {
+                        root.tr("下载歌曲").to_string()
+                    },
+                    downloaded,
+                    cx,
+                    move |root, _event, _window, cx| {
+                        cx.stop_propagation();
+                        root.toggle_download(track_for_dl.clone(), cx);
+                    },
+                ))
+                .child(immersive_tab_pill(
+                    "fs-info-reload-lyrics",
+                    root.tr("刷新歌词").to_string(),
+                    false,
+                    cx,
+                    move |root, _event, _window, cx| {
+                        cx.stop_propagation();
+                        root.load_lyrics(track_for_lyric.clone(), true, cx);
+                    },
+                )),
+        )
+        .into_any_element()
+}
+
+fn format_mm_ss(sec: f64) -> String {
+    let total = sec.max(0.0).round() as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+fn popover_toggle_row(
+    id: &'static str,
+    label: String,
+    active: bool,
+    cx: &mut Context<Root>,
+    on_click: impl Fn(&mut Root, &ClickEvent, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let accent = theme::stage_accent();
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .px(px(theme::space::SM))
+        .py(px(7.0))
+        .rounded(px(theme::radius::ROW))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::surface_hover()))
+        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(on_click))
+        .child(
+            div()
+                .text_size(theme::Text::Small.size())
+                .text_color(theme::text())
+                .child(label),
+        )
+        .child(
+            div()
+                .w(px(34.0))
+                .h(px(18.0))
+                .rounded(px(9.0))
+                .p(px(2.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .when(!active, |this| this.justify_start())
+                .bg(if active {
+                    accent
+                } else {
+                    theme::rgba_alpha(theme::text(), 0.16)
+                })
+                .child(div().size(px(14.0)).rounded_full().bg(if active {
+                    theme::accent_foreground()
+                } else {
+                    theme::text()
+                })),
+        )
+        .into_any_element()
+}
+
+/// 沉浸模式右上角「三横线 ☰」内联配置浮层。
+pub(crate) fn immersive_settings_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let style_key = root.settings.immersive_style.as_str();
+    let current_align = theme::LyricsAlign::from_key(&root.settings.lyrics_align);
+    let accent = theme::stage_accent();
+
+    let style_chip = |id: &'static str, key: &'static str, label: String| {
+        let selected = style_key == key;
+        div()
+            .id(id)
+            .flex_1()
+            .py(px(6.0))
+            .px(px(8.0))
+            .rounded(px(theme::radius::ROW))
+            .text_center()
+            .text_size(theme::Text::Small.size())
+            .font_weight(if selected {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .bg(if selected {
+                accent
+            } else {
+                theme::rgba_alpha(theme::text(), 0.06)
+            })
+            .text_color(if selected {
+                theme::accent_foreground()
+            } else {
+                theme::text()
+            })
+            .cursor_pointer()
+            .hover(|s| {
+                if selected {
+                    s
+                } else {
+                    s.bg(theme::surface_hover())
+                }
+            })
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |root, _event: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                root.set_immersive_style(key, cx);
+            }))
+            .child(label)
+    };
+
+    let small_btn = |id: &'static str, label: String, selected: bool| {
+        div()
+            .id(id)
+            .flex_1()
+            .py(px(5.0))
+            .px(px(6.0))
+            .rounded(px(theme::radius::ROW))
+            .text_center()
+            .text_size(theme::Text::Tiny.size())
+            .font_weight(if selected {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
+            .bg(if selected {
+                theme::rgba_alpha(accent, 0.22)
+            } else {
+                theme::rgba_alpha(theme::text(), 0.06)
+            })
+            .border_1()
+            .border_color(if selected {
+                accent
+            } else {
+                gpui::transparent_black().into()
+            })
+            .text_color(if selected { accent } else { theme::text() })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::surface_hover()))
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .child(label)
+    };
+
+    let section_title = |title: String| {
+        div()
+            .text_size(theme::Text::Tiny.size())
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme::text_faint())
+            .px(px(theme::space::XS))
+            .child(title)
+    };
+
+    gpui::deferred(
+        div()
+            .id("immersive-settings-popover")
+            .absolute()
+            .top(px(54.0))
+            .right(px(28.0))
+            .w(px(304.0))
+            .p(px(theme::space::MD))
+            .rounded(px(theme::radius::CARD))
+            .bg(theme::surface_elevated())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(theme::space::MD))
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(|_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(theme::space::XS))
+                    .child(
+                        div()
+                            .text_size(theme::Text::Body.size())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child(root.tr("沉浸设置")),
+                    )
+                    .child(
+                        div()
+                            .id("immersive-popover-close")
+                            .size(px(24.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::surface_hover()))
+                            .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                root.immersive_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path(icons::path("x"))
+                                    .size(px(14.0))
+                                    .text_color(theme::text_muted()),
+                            ),
+                    ),
+            )
+            // 1. 沉浸样式切换
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(section_title(root.tr("沉浸样式").to_string()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(style_chip(
+                                "fs-style-vinyl",
+                                "vinyl",
+                                root.tr("黑胶唱片").to_string(),
+                            ))
+                            .child(style_chip(
+                                "fs-style-cover",
+                                "cover",
+                                root.tr("经典封面").to_string(),
+                            ))
+                            .child(style_chip(
+                                "fs-style-lyrics",
+                                "lyrics",
+                                root.tr("纯享歌词").to_string(),
+                            )),
+                    ),
+            )
+            // 2. 歌词排版与校准
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(section_title(root.tr("歌词排版").to_string()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                small_btn(
+                                    "fs-align-left",
+                                    root.tr("左对齐").to_string(),
+                                    current_align == theme::LyricsAlign::Left,
+                                )
+                                .on_click(cx.listener(
+                                    |root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_align(theme::LyricsAlign::Left, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_btn(
+                                    "fs-align-center",
+                                    root.tr("居中").to_string(),
+                                    current_align == theme::LyricsAlign::Center,
+                                )
+                                .on_click(cx.listener(
+                                    |root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_align(theme::LyricsAlign::Center, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_btn(
+                                    "fs-align-right",
+                                    root.tr("右对齐").to_string(),
+                                    current_align == theme::LyricsAlign::Right,
+                                )
+                                .on_click(cx.listener(
+                                    |root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_align(theme::LyricsAlign::Right, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                small_btn("fs-font-minus", "A-".to_string(), false).on_click(
+                                    cx.listener(|root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        let next = root.settings.lyrics_font_size.saturating_sub(2);
+                                        root.set_lyrics_font_size(next, cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_center()
+                                    .text_size(theme::Text::Tiny.size())
+                                    .text_color(theme::text_muted())
+                                    .child(format!("{} px", root.settings.lyrics_font_size)),
+                            )
+                            .child(small_btn("fs-font-plus", "A+".to_string(), false).on_click(
+                                cx.listener(|root, _event, _window, cx| {
+                                    cx.stop_propagation();
+                                    let next = root.settings.lyrics_font_size.saturating_add(2);
+                                    root.set_lyrics_font_size(next, cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                small_btn("fs-offset-minus", "-0.3s".to_string(), false).on_click(
+                                    cx.listener(|root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_offset_ms(
+                                            root.settings.lyrics_offset_ms - 300,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            )
+                            .child(
+                                small_btn(
+                                    "fs-offset-reset",
+                                    if root.settings.lyrics_offset_ms == 0 {
+                                        root.tr("校准").to_string()
+                                    } else {
+                                        format!("{} ms", root.settings.lyrics_offset_ms)
+                                    },
+                                    root.settings.lyrics_offset_ms != 0,
+                                )
+                                .on_click(cx.listener(
+                                    |root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_offset_ms(0, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                small_btn("fs-offset-plus", "+0.3s".to_string(), false).on_click(
+                                    cx.listener(|root, _event, _window, cx| {
+                                        cx.stop_propagation();
+                                        root.set_lyrics_offset_ms(
+                                            root.settings.lyrics_offset_ms + 300,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            // 3. 界面体验开关
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(section_title(root.tr("界面体验").to_string()))
+                    .when(style_key == "vinyl", |this| {
+                        this.child(popover_toggle_row(
+                            "fs-toggle-vinyl-spin",
+                            root.tr("唱片旋转与唱针").to_string(),
+                            root.settings.immersive_vinyl_spin,
+                            cx,
+                            |root, _event, _window, cx| {
+                                cx.stop_propagation();
+                                root.set_immersive_vinyl_spin(
+                                    !root.settings.immersive_vinyl_spin,
+                                    cx,
+                                );
+                            },
+                        ))
+                    })
+                    .child(popover_toggle_row(
+                        "fs-toggle-ambient",
+                        root.tr("动态封面氛围色").to_string(),
+                        root.settings.dynamic_cover_color,
+                        cx,
+                        |root, _event, _window, cx| {
+                            cx.stop_propagation();
+                            root.set_dynamic_cover_color(!root.settings.dynamic_cover_color, cx);
+                        },
+                    ))
+                    .child(popover_toggle_row(
+                        "fs-toggle-pin-controls",
+                        root.tr("固定底栏控制条").to_string(),
+                        root.settings.immersive_pin_controls,
+                        cx,
+                        |root, _event, _window, cx| {
+                            cx.stop_propagation();
+                            root.set_immersive_pin_controls(
+                                !root.settings.immersive_pin_controls,
+                                cx,
+                            );
+                        },
+                    )),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
+/// 全屏沉浸模式视图：隐藏侧边栏与系统标题栏，可选黑胶唱片/经典封面/纯享歌词，并在右上角「☰」内置沉浸设置。
 pub(crate) fn fullscreen_immersive_view(
     root: &Root,
     window: &Window,
@@ -1444,13 +2143,24 @@ pub(crate) fn fullscreen_immersive_view(
             .into_any_element();
     };
 
-    let controls_visible = root.fullscreen_controls_visible || root.queue_open;
+    let controls_visible = root.fullscreen_controls_visible
+        || root.queue_open
+        || root.immersive_menu_open
+        || root.sleep_menu_open
+        || root.settings.immersive_pin_controls;
     let is_preview = is_preview_stream(&snapshot.quality);
     let cover_path = root
         .original_covers
         .get(&track.cover)
         .cloned()
         .or_else(|| root.cover_of(&track.cover));
+
+    let style_key = match root.settings.immersive_style.as_str() {
+        "cover" | "lyrics" | "vinyl" => root.settings.immersive_style.as_str(),
+        _ => "vinyl",
+    };
+    let is_lyrics_only = style_key == "lyrics"
+        || root.playback_view_mode == theme::PlaybackViewMode::LyricsOnly && style_key == "cover";
 
     let vw = f32::from(window.viewport_size().width);
     let vh = f32::from(window.viewport_size().height);
@@ -1463,14 +2173,10 @@ pub(crate) fn fullscreen_immersive_view(
     let top_reserve = if controls_visible { 52.0 } else { 16.0 };
     let stage_h = (vh - dock_reserve - top_reserve).max(280.0);
 
-    let metrics = compute_stage_metrics(
-        stage_w,
-        stage_h,
-        root.playback_view_mode == theme::PlaybackViewMode::LyricsOnly,
-        false,
-    );
+    let metrics = compute_stage_metrics(stage_w, stage_h, is_lyrics_only, false);
     let font_boost = metrics.font_boost + 2.5;
     let lyrics_list = build_lyrics_list(root, &snapshot, font_boost, cx);
+    let stage_accent = theme::stage_accent();
 
     let top_bar = div()
         .id("fs-top-bar")
@@ -1480,7 +2186,7 @@ pub(crate) fn fullscreen_immersive_view(
         .justify_between()
         .w_full()
         .px(px(metrics.pad_x))
-        .py(px(theme::space::MD))
+        .py(px(theme::space::SM))
         .window_control_area(gpui::WindowControlArea::Drag)
         .when(cfg!(target_os = "linux"), |this| {
             this.on_mouse_down(MouseButton::Left, |_event: &MouseDownEvent, window, _cx| {
@@ -1493,11 +2199,10 @@ pub(crate) fn fullscreen_immersive_view(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(theme::space::XS))
-                .px(px(theme::space::MD))
-                .py(px(6.0))
+                .justify_center()
+                .size(px(32.0))
                 .rounded(px(theme::radius::PILL))
-                .bg(theme::rgba_alpha(theme::text(), 0.07))
+                .bg(theme::rgba_alpha(theme::text(), 0.06))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()))
                 .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
@@ -1509,21 +2214,155 @@ pub(crate) fn fullscreen_immersive_view(
                 }))
                 .child(
                     svg()
-                        .path(icons::path("chevron-left"))
-                        .size(px(theme::ICON_SM))
+                        .path(icons::path("chevron-down"))
+                        .size(px(18.0))
                         .text_color(theme::text()),
-                )
-                .child(
-                    div()
-                        .text_size(theme::Text::Small.size())
-                        .text_color(theme::text())
-                        .child(root.tr("退出沉浸 (Esc)")),
                 ),
         )
-        .child(div().flex_1());
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::space::XS))
+                .child(
+                    div()
+                        .id("fs-immersive-menu-btn")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .h(px(32.0))
+                        .rounded(px(theme::radius::PILL))
+                        .bg(if root.immersive_menu_open {
+                            theme::rgba_alpha(stage_accent, 0.22)
+                        } else {
+                            theme::rgba_alpha(theme::text(), 0.07)
+                        })
+                        .border_1()
+                        .border_color(if root.immersive_menu_open {
+                            stage_accent
+                        } else {
+                            gpui::transparent_black().into()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::surface_hover()))
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            root.sleep_menu_open = false;
+                            root.immersive_menu_open = !root.immersive_menu_open;
+                            cx.notify();
+                        }))
+                        .child(svg().path(icons::path("menu")).size(px(15.0)).text_color(
+                            if root.immersive_menu_open {
+                                stage_accent
+                            } else {
+                                theme::text()
+                            },
+                        ))
+                        .when(vw >= 760.0, |this| {
+                            this.child(
+                                div()
+                                    .text_size(theme::Text::Tiny.size())
+                                    .text_color(if root.immersive_menu_open {
+                                        stage_accent
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .child(root.tr("沉浸设置")),
+                            )
+                        }),
+                )
+                .when(
+                    cfg!(any(target_os = "windows", target_os = "linux")),
+                    |this| {
+                        this.child(
+                            div()
+                                .id("fs-win-min")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(30.0))
+                                .rounded(px(theme::radius::ROW))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::surface_hover()))
+                                .on_mouse_down(MouseButton::Left, |_e, _w, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(|_e, window, cx| {
+                                    cx.stop_propagation();
+                                    window.minimize_window();
+                                })
+                                .child(
+                                    svg()
+                                        .path(icons::path("minus"))
+                                        .size(px(13.0))
+                                        .text_color(theme::text_muted()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("fs-win-max")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(30.0))
+                                .rounded(px(theme::radius::ROW))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::surface_hover()))
+                                .on_mouse_down(MouseButton::Left, |_e, _w, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(|_e, window, cx| {
+                                    cx.stop_propagation();
+                                    window.zoom_window();
+                                })
+                                .child(
+                                    svg()
+                                        .path(icons::path("square"))
+                                        .size(px(12.0))
+                                        .text_color(theme::text_muted()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("fs-win-close")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(30.0))
+                                .rounded(px(theme::radius::ROW))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(gpui::rgba(0xe04848dd)))
+                                .on_mouse_down(MouseButton::Left, |_e, _w, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(|_e, window, cx| {
+                                    cx.stop_propagation();
+                                    window.remove_window();
+                                })
+                                .child(
+                                    svg()
+                                        .path(icons::path("x"))
+                                        .size(px(13.0))
+                                        .text_color(theme::text_muted()),
+                                ),
+                        )
+                    },
+                ),
+        );
 
     let fs_cover_col_w = metrics.cover_col_w.min(stage_w - metrics.pad_x * 2.0);
-    let center_stage = if root.playback_view_mode == theme::PlaybackViewMode::LyricsOnly {
+    let source_name = root
+        .tr(sodam_core::models::MusicProvider::from_track_id(&track.id).name_zh())
+        .to_string();
+
+    let center_stage = if is_lyrics_only {
         div()
             .flex()
             .flex_col()
@@ -1570,6 +2409,130 @@ pub(crate) fn fullscreen_immersive_view(
                 empty_state("music", root.tr("这首歌暂时没有歌词")).into_any_element()
             }))
             .into_any_element()
+    } else if style_key == "vinyl" && !metrics.is_stacked {
+        let disc_size = (stage_h * 0.56).min(stage_w * 0.34).clamp(240.0, 396.0);
+        let right_header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::space::SM))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(26.0 + (font_boost * 0.35).min(6.0)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child(track.title.clone()),
+                    )
+                    .when(track.vip, |this| this.child(vip_badge()))
+                    .when(is_preview, |this| this.child(preview_badge(root))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(theme::space::MD))
+                    .text_size(theme::Text::Small.size())
+                    .text_color(theme::text_muted())
+                    .when(!track.album.trim().is_empty(), |this| {
+                        this.child(root.localized("专辑：{}", std::slice::from_ref(&track.album)))
+                    })
+                    .child(root.localized("歌手：{}", std::slice::from_ref(&track.artist)))
+                    .child(root.localized("来源：{}", std::slice::from_ref(&source_name))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .pt(px(4.0))
+                    .child(immersive_tab_pill(
+                        "fs-tab-lyrics",
+                        root.tr("歌词").to_string(),
+                        root.immersive_tab == crate::app::ImmersiveTab::Lyrics,
+                        cx,
+                        |root, _event, _window, cx| {
+                            cx.stop_propagation();
+                            root.immersive_tab = crate::app::ImmersiveTab::Lyrics;
+                            cx.notify();
+                        },
+                    ))
+                    .child(immersive_tab_pill(
+                        "fs-tab-info",
+                        root.tr("歌曲信息").to_string(),
+                        root.immersive_tab == crate::app::ImmersiveTab::Info,
+                        cx,
+                        |root, _event, _window, cx| {
+                            cx.stop_propagation();
+                            root.immersive_tab = crate::app::ImmersiveTab::Info;
+                            cx.notify();
+                        },
+                    )),
+            );
+
+        let right_body = if root.immersive_tab == crate::app::ImmersiveTab::Info {
+            immersive_track_info_panel(root, &track, &snapshot, cx)
+        } else {
+            lyrics_list.unwrap_or_else(|| {
+                empty_state("music", root.tr("这首歌暂时没有歌词")).into_any_element()
+            })
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .max_w(px(metrics.stage_max_w))
+            .mx_auto()
+            .px(px(metrics.pad_x))
+            .gap(px((metrics.col_gap * 1.15).max(40.0)))
+            .child(vinyl_turntable(
+                &track.id,
+                cover_path.clone(),
+                disc_size,
+                snapshot.playing,
+                root.settings.immersive_vinyl_spin,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .max_w(px(metrics.lyrics_max_w))
+                    .min_w(px(280.0))
+                    .h_full()
+                    .py(px(theme::space::LG))
+                    .min_h(px(0.0))
+                    .gap(px(theme::space::LG))
+                    .child(right_header)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .child(right_body),
+                    ),
+            )
+            .into_any_element()
     } else if metrics.is_stacked {
         div()
             .flex()
@@ -1580,7 +2543,17 @@ pub(crate) fn fullscreen_immersive_view(
             .w_full()
             .px(px(metrics.pad_x))
             .gap(px(theme::space::MD))
-            .child(framed_cover(&track.id, cover_path, metrics.cover_size))
+            .child(if style_key == "vinyl" {
+                vinyl_turntable(
+                    &track.id,
+                    cover_path,
+                    (metrics.cover_size * 0.96).clamp(150.0, 236.0),
+                    snapshot.playing,
+                    root.settings.immersive_vinyl_spin,
+                )
+            } else {
+                framed_cover(&track.id, cover_path, metrics.cover_size)
+            })
             .child(
                 div()
                     .flex()
@@ -1750,8 +2723,15 @@ pub(crate) fn fullscreen_immersive_view(
                 root.fullscreen_dragged = false;
                 return;
             }
+            if root.immersive_menu_open {
+                root.immersive_menu_open = false;
+                cx.notify();
+                return;
+            }
             root.fullscreen_last_interaction = std::time::Instant::now();
-            root.fullscreen_controls_visible = !root.fullscreen_controls_visible;
+            if !root.settings.immersive_pin_controls {
+                root.fullscreen_controls_visible = !root.fullscreen_controls_visible;
+            }
             cx.notify();
         }))
         .when(controls_visible, |this| this.child(top_bar))

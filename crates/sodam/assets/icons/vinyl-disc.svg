@@ -1,0 +1,22 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="400"
+  height="400"
+  viewBox="0 0 400 400"
+  fill="none"
+>
+  <!-- Fine vinyl grooves (tinted via GPUI svg().text_color()) -->
+  <circle cx="200" cy="200" r="196" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.28" />
+  <circle cx="200" cy="200" r="186" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.14" />
+  <circle cx="200" cy="200" r="176" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.16" />
+  <circle cx="200" cy="200" r="166" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.12" />
+  <circle cx="200" cy="200" r="156" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.16" />
+  <circle cx="200" cy="200" r="146" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.12" />
+  <circle cx="200" cy="200" r="136" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.16" />
+  <circle cx="200" cy="200" r="126" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.24" />
+  <!-- Opposing diagonal specular arcs for unmistakable LP rotation motion -->
+  <path d="M 74 74 A 178 178 0 0 1 174 24" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-opacity="0.22" />
+  <path d="M 98 98 A 144 144 0 0 1 178 58" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-opacity="0.16" />
+  <path d="M 326 326 A 178 178 0 0 1 226 376" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-opacity="0.22" />
+  <path d="M 302 302 A 144 144 0 0 1 222 342" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-opacity="0.16" />
+</svg>

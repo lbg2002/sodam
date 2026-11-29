@@ -2906,6 +2906,7 @@ fn storage_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
 fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
     let version = env!("CARGO_PKG_VERSION");
     let can_install = matches!(&root.update_state, UpdateState::Available(_));
+    let is_installed = matches!(&root.update_state, UpdateState::Installed);
     let in_progress = matches!(
         &root.update_state,
         UpdateState::Checking | UpdateState::Installing
@@ -2913,25 +2914,32 @@ fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElemen
     let update_status = match &root.update_state {
         UpdateState::Idle => text(
             root,
-            "仅检查当前定制分叉的 GitHub Release（SHA-256 校验安装）。",
-            "Checks GitHub Releases for this customized fork with SHA-256 verification.",
+            "检查 GitHub Release（自动适配网络代理，SHA-256 校验安装）。",
+            "Checks GitHub Releases with SHA-256 verification.",
         ),
         UpdateState::Checking => text(root, "正在检查 GitHub 更新…", "Checking GitHub Releases…"),
         UpdateState::Available(release) => format!(
-            "{} {}",
+            "{} {} ({})",
             text(root, "发现新版本：", "New version available:"),
-            release.tag
+            release.tag,
+            release.filename
         ),
-        UpdateState::Installing => text(
-            root,
-            "正在下载、校验并请求系统授权安装…",
-            "Downloading, verifying SHA-256, and requesting installation authorization…",
-        ),
+        UpdateState::Installing => {
+            if !root.update_progress.trim().is_empty() {
+                root.update_progress.clone()
+            } else {
+                text(
+                    root,
+                    "正在下载、校验并请求系统授权安装…",
+                    "Downloading, verifying SHA-256, and requesting installation authorization…",
+                )
+            }
+        }
         UpdateState::UpToDate => text(root, "当前已是最新版本", "Already up to date"),
         UpdateState::Installed => text(
             root,
-            "更新安装成功，请退出并重新打开流光音乐。",
-            "Installed successfully. Please quit and reopen Lumina.",
+            "更新安装成功，点击右侧按钮立即重启流光音乐。",
+            "Installed successfully. Click Restart Now to launch the new version.",
         ),
         UpdateState::Error(err) => format!("{} {err}", text(root, "更新失败：", "Update failed:")),
     };
@@ -3072,14 +3080,24 @@ fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElemen
                 .when(!in_progress, |this| {
                     this.child(action_button(
                         "about-check-update",
-                        if can_install {
+                        if is_installed {
+                            text(root, "立即重启应用", "Restart Now")
+                        } else if can_install {
                             text(root, "下载并安装更新", "Download & Install")
                         } else {
                             text(root, "检查更新", "Check for Updates")
                         },
-                        can_install,
+                        can_install || is_installed,
                         cx.listener(move |root, _event: &ClickEvent, _window, cx| {
-                            if can_install {
+                            if is_installed {
+                                match crate::updater::restart_current_app() {
+                                    Ok(()) => cx.quit(),
+                                    Err(err) => {
+                                        root.update_state = UpdateState::Error(err.to_string());
+                                        cx.notify();
+                                    }
+                                }
+                            } else if can_install {
                                 root.install_available_update(cx);
                             } else {
                                 root.check_for_updates(cx);

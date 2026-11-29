@@ -118,6 +118,12 @@ pub struct Settings {
     pub dynamic_cover_color: bool,
     /// 界面主题：`daimo`（黛墨夜色） / `qingci`（宋韵青瓷） / `danqing`（丹青山水） / `zhusha`（朱砂金） / `zhuying`（竹影清风） / `dark` / `light`；空 = 跟随系统偏好。
     pub theme: String,
+    /// 全屏沉浸模式样式：`vinyl`（黑胶唱片） / `cover`（经典封面） / `lyrics`（纯享歌词）。
+    pub immersive_style: String,
+    /// 黑胶沉浸模式下是否开启唱片旋转与唱针入轨动画。
+    pub immersive_vinyl_spin: bool,
+    /// 全屏沉浸模式下是否固定显示顶部与底部控制栏（不自动收起）。
+    pub immersive_pin_controls: bool,
     /// 界面语言：`zh` / `en`；空或 `auto` = 跟随系统语言。
     pub language: String,
     /// 当前音乐源：`soda`（汽水音乐） / `migu`（咪咕音乐）。
@@ -197,6 +203,9 @@ impl Default for Settings {
             sidebar_collapsed: false,
             dynamic_cover_color: true,
             theme: String::new(),
+            immersive_style: "vinyl".to_string(),
+            immersive_vinyl_spin: true,
+            immersive_pin_controls: false,
             language: String::new(),
             music_provider: "soda".to_string(),
             migu_cookie: String::new(),

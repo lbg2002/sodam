@@ -144,11 +144,15 @@ icon_set!(
     "spinner",
     "chevron-left",
     "chevron-right",
+    "chevron-down",
+    "menu",
     "plus",
     "x",
     "minus",
     "square",
     "disc-3",
+    "vinyl-disc",
+    "vinyl-tonearm",
     "ellipsis",
 );
 
@@ -224,5 +228,22 @@ mod tests {
             .expect("dark icon bytes");
         assert!(!light.is_empty());
         assert!(!dark.is_empty());
+    }
+
+    #[test]
+    fn asset_source_loads_vinyl_and_immersive_icons() {
+        for path in [
+            "icons/menu.svg",
+            "icons/chevron-down.svg",
+            "icons/vinyl-disc.svg",
+            "icons/vinyl-tonearm.svg",
+        ] {
+            let bytes = Assets
+                .load(path)
+                .expect("svg icon load")
+                .expect("svg icon bytes");
+            let text = std::str::from_utf8(&bytes).expect("utf-8 svg");
+            assert!(text.contains("<svg"), "{path} must contain <svg");
+        }
     }
 }

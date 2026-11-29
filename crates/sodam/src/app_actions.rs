@@ -737,10 +737,13 @@ impl Root {
                         cx.notify();
                     }
 
-                    // 全屏沉浸模式下鼠标静止超过 4.5s 自动收起浮动控制栏
+                    // 全屏沉浸模式下鼠标静止超过 4.5s 自动收起浮动控制栏（固定底栏或弹窗打开时不收起）
                     if root.window_mode == theme::WindowMode::Fullscreen
                         && root.fullscreen_controls_visible
                         && !root.queue_open
+                        && !root.immersive_menu_open
+                        && !root.sleep_menu_open
+                        && !root.settings.immersive_pin_controls
                         && snap.playing
                         && root.fullscreen_last_interaction.elapsed()
                             >= std::time::Duration::from_millis(4500)
@@ -1772,6 +1775,7 @@ impl Root {
         self.window_mode = mode;
         self.fullscreen_controls_visible = true;
         self.fullscreen_last_interaction = std::time::Instant::now();
+        self.immersive_menu_open = false;
         self.lyrics_last_scrolled_index = None;
         self.lyrics_manual_scroll_until = None;
         self.lyrics_scroll.0.borrow_mut().last_item_size = None;
@@ -1996,6 +2000,53 @@ impl Root {
             self.tr("底部歌词条已开启").to_string()
         } else {
             self.tr("底部歌词条已关闭").to_string()
+        };
+        self.toast(msg, cx);
+    }
+
+    /// 设置全屏沉浸模式样式（`vinyl` / `cover` / `lyrics`）。
+    pub fn set_immersive_style(&mut self, style: &str, cx: &mut Context<Self>) {
+        let normalized = match style {
+            "cover" | "lyrics" | "vinyl" => style,
+            _ => "vinyl",
+        };
+        if self.settings.immersive_style == normalized {
+            return;
+        }
+        self.settings.immersive_style = normalized.to_string();
+        let _ = self.settings.save();
+        let label = match normalized {
+            "cover" => self.tr("经典封面").to_string(),
+            "lyrics" => self.tr("纯享歌词").to_string(),
+            _ => self.tr("黑胶唱片").to_string(),
+        };
+        let msg = self.localized("沉浸样式：{}", &[label]);
+        self.toast(msg, cx);
+    }
+
+    /// 开启/关闭黑胶唱片旋转与唱针入轨动画。
+    pub fn set_immersive_vinyl_spin(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.immersive_vinyl_spin = enabled;
+        let _ = self.settings.save();
+        let msg = if enabled {
+            self.tr("黑胶旋转动画已开启").to_string()
+        } else {
+            self.tr("黑胶旋转动画已关闭").to_string()
+        };
+        self.toast(msg, cx);
+    }
+
+    /// 开启/关闭沉浸模式固定底栏控制条。
+    pub fn set_immersive_pin_controls(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        self.settings.immersive_pin_controls = pinned;
+        if pinned {
+            self.fullscreen_controls_visible = true;
+        }
+        let _ = self.settings.save();
+        let msg = if pinned {
+            self.tr("已固定沉浸控制栏").to_string()
+        } else {
+            self.tr("已启用闲置自动隐藏控制栏").to_string()
         };
         self.toast(msg, cx);
     }

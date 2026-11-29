@@ -237,6 +237,13 @@ pub struct TrackMenu {
     pub position: gpui::Point<gpui::Pixels>,
 }
 
+/// 沉浸模式右侧内容标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImmersiveTab {
+    Lyrics,
+    Info,
+}
+
 /// 根视图状态。
 pub struct Root {
     pub nav: Nav,
@@ -252,6 +259,8 @@ pub struct Root {
     pub fullscreen_last_interaction: std::time::Instant,
     pub(crate) fullscreen_drag_origin: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) fullscreen_dragged: bool,
+    pub immersive_menu_open: bool,
+    pub immersive_tab: ImmersiveTab,
     pub desktop_lyrics_open: bool,
     pub root_focus: FocusHandle,
     pub nav_transition_seq: usize,
@@ -263,6 +272,7 @@ pub struct Root {
     /// 设置页二级分类；切换分类只影响展示，不触发配置重载。
     pub settings_section: SettingsSection,
     pub update_state: UpdateState,
+    pub update_progress: String,
     pub session: Option<Session>,
     pub queue: Queue,
     pub queue_origin: QueueOrigin,
@@ -563,6 +573,8 @@ impl Root {
             fullscreen_last_interaction: std::time::Instant::now(),
             fullscreen_drag_origin: None,
             fullscreen_dragged: false,
+            immersive_menu_open: false,
+            immersive_tab: ImmersiveTab::Lyrics,
             desktop_lyrics_open: false,
             root_focus: cx.focus_handle(),
             nav_transition_seq: 0,
@@ -577,6 +589,7 @@ impl Root {
                 SettingsSection::Account
             },
             update_state: UpdateState::Idle,
+            update_progress: String::new(),
             session: Some(session),
             queue,
             queue_origin: QueueOrigin::None,
@@ -1536,7 +1549,10 @@ impl Render for Root {
                 cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
                     let key = event.keystroke.key.as_str();
                     if key.eq_ignore_ascii_case("escape") {
-                        if root.provider_menu_open {
+                        if root.immersive_menu_open {
+                            root.immersive_menu_open = false;
+                            cx.notify();
+                        } else if root.provider_menu_open {
                             root.provider_menu_open = false;
                             cx.notify();
                         } else if root.migu_login_modal_open {
@@ -1630,10 +1646,15 @@ impl Render for Root {
             .when(self.provider_menu_open && !is_fullscreen_mode, |this| {
                 this.child(ui::sidebar::provider_popover(self, cx))
             })
+            .when(self.immersive_menu_open && is_fullscreen_mode, |this| {
+                this.child(views::lyrics::immersive_settings_popover(self, cx))
+            })
             .when(
-                self.queue_menu.is_some() || self.track_menu.is_some(),
+                self.queue_menu.is_some()
+                    || self.track_menu.is_some()
+                    || (self.immersive_menu_open && is_fullscreen_mode),
                 |this| {
-                    // 透明遮罩：点任何地方都关掉右键菜单；
+                    // 透明遮罩：点任何地方都关掉右键菜单或沉浸设置浮层；
                     // 菜单本身层级更高（priority 2 > 1），点菜单不会走到这里。
                     this.child(
                         gpui::deferred(
@@ -1646,9 +1667,13 @@ impl Render for Root {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(|root, _event, _window, cx| {
-                                        if root.queue_menu.is_some() || root.track_menu.is_some() {
+                                        if root.queue_menu.is_some()
+                                            || root.track_menu.is_some()
+                                            || root.immersive_menu_open
+                                        {
                                             root.queue_menu = None;
                                             root.track_menu = None;
+                                            root.immersive_menu_open = false;
                                             cx.notify();
                                         }
                                     }),

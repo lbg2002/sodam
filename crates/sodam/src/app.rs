@@ -198,6 +198,23 @@ pub enum LoginState {
     Failed(String),
 }
 
+/// 听歌模式页「常用模式」请求状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneModesState {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl SceneModesState {
+    /// 只有未请求过才自动拉取；失败后交给用户点击重试，避免循环重发。
+    pub fn needs_request(self) -> bool {
+        matches!(self, Self::Idle)
+    }
+}
+
 /// 当前播放队列来源，语义对齐官方 queue metaInfo。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueOrigin {
@@ -249,6 +266,7 @@ pub struct Root {
     pub nav: Nav,
     /// 页面返回栈；详情页统一使用返回组件。
     pub(crate) nav_history: Vec<Nav>,
+    pub(crate) nav_seq: u64,
     pub lyrics_return_nav: Option<Nav>,
     pub theme: ThemeKind,
     pub theme_follows_system: bool,
@@ -285,7 +303,13 @@ pub struct Root {
     /// 点推荐后的整页切换 loading；后台 load-more 不置位。
     pub switching_queue: Option<QueueOrigin>,
     pub switching_label: String,
+    pub(crate) queue_switch_seq: u64,
     pub(crate) recommendation_request_seq: u64,
+    /// 首页独立每日推荐曲目（与当前播放队列解耦，切换音乐源时独立刷新）。
+    pub home_daily_tracks: Arc<Vec<TrackItem>>,
+    pub loading_home_daily: bool,
+    pub home_daily_error: Option<String>,
+    pub(crate) home_daily_seq: u64,
     /// 搜索框内容与焦点。
     pub lyrics: Arc<Vec<LyricLine>>,
     pub lyrics_track_id: String,
@@ -320,9 +344,12 @@ pub struct Root {
     pub search_keyword: String,
     /// 听歌模式页：常用模式与探索歌单。
     pub scenes: Arc<Vec<SceneItem>>,
-    pub loading_scenes: bool,
+    pub scene_modes_state: SceneModesState,
+    pub(crate) scene_modes_seq: u64,
+    pub(crate) scene_cards_seq: u64,
     pub scene_cards: Arc<Vec<SceneCard>>,
     pub loading_scene_cards: bool,
+    pub scene_cards_failed: bool,
     /// 听歌模式页的变高虚拟列表状态；只渲染可视行，避免几十张封面同时布局。
     pub scenes_list: gpui::ListState,
     /// 详情页使用独立列表状态，避免页面切换时共享状态导致内容/滚动错乱。
@@ -331,14 +358,16 @@ pub struct Root {
     pub search_playlist_detail_list: gpui::ListState,
     pub artist_detail_list: gpui::ListState,
     pub album_detail_list: gpui::ListState,
-    scenes_list_items: usize,
+    pub(crate) scenes_list_items: usize,
     /// 听歌模式页可用宽度；用于动态计算虚拟网格列数。
     pub scenes_width: Arc<Mutex<f32>>,
     pub scenes_common_columns: usize,
     pub scenes_card_columns: usize,
     /// 我的歌单 / 我喜欢的音乐（进入对应页面时懒加载）。
     pub playlists: Vec<PlaylistItem>,
+    pub(crate) playlists_seq: u64,
     pub liked: Arc<Vec<TrackItem>>,
+    pub(crate) liked_seq: u64,
     /// 本地最近播放历史，按最近播放时间倒序。
     pub recent: Arc<Vec<TrackItem>>,
     pub recent_scroll: gpui::UniformListScrollHandle,
@@ -410,6 +439,9 @@ pub struct Root {
     pub played_history: Vec<String>,
     /// 设置页里的登录 modal 是否展开。
     pub login_modal_open: bool,
+    pub(crate) login_epoch: u64,
+    pub(crate) login_refreshed_at: Option<std::time::Instant>,
+    pub(crate) login_auto_refresh_count: u8,
     /// 左上角数据源切换弹层是否展开。
     pub provider_menu_open: bool,
     /// 咪咕登录弹层与输入框状态。
@@ -564,6 +596,7 @@ impl Root {
                 Nav::Settings
             },
             nav_history: Vec::new(),
+            nav_seq: 0,
             lyrics_return_nav: if can_browse { Some(Nav::Home) } else { None },
             theme,
             theme_follows_system,
@@ -597,6 +630,9 @@ impl Root {
             queue_origin: QueueOrigin::None,
             played_history: Vec::new(),
             login_modal_open: false,
+            login_epoch: 0,
+            login_refreshed_at: None,
+            login_auto_refresh_count: 0,
             provider_menu_open: false,
             migu_login_modal_open: false,
             migu_login_tab: MiguLoginTab::Cookie,
@@ -621,7 +657,12 @@ impl Root {
             loading_recommendation: false,
             switching_queue: None,
             switching_label: language.text("推荐队列").to_string(),
+            queue_switch_seq: 0,
             recommendation_request_seq: 0,
+            home_daily_tracks: Arc::new(Vec::new()),
+            loading_home_daily: false,
+            home_daily_error: None,
+            home_daily_seq: 0,
             status,
             lyrics: Arc::new(Vec::new()),
             lyrics_track_id: String::new(),
@@ -649,9 +690,12 @@ impl Root {
             searching: false,
             search_keyword: String::new(),
             scenes: Arc::new(Vec::new()),
-            loading_scenes: false,
+            scene_modes_state: SceneModesState::Idle,
+            scene_modes_seq: 0,
+            scene_cards_seq: 0,
             scene_cards: Arc::new(Vec::new()),
             loading_scene_cards: false,
+            scene_cards_failed: false,
             scenes_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(theme::space::XL)),
             liked_detail_list: gpui::ListState::new(
                 1,
@@ -683,7 +727,9 @@ impl Root {
             scenes_common_columns: 4,
             scenes_card_columns: 4,
             playlists: Vec::new(),
+            playlists_seq: 0,
             liked: Arc::new(Vec::new()),
+            liked_seq: 0,
             recent,
             recent_scroll: gpui::UniformListScrollHandle::new(),
             recent_recorded_track_id: String::new(),
@@ -762,6 +808,10 @@ impl Root {
             if active_logged_in && !root.settings.lazy_startup {
                 root.load_liked_ids(cx);
             }
+            root.load_home_daily_tracks(cx);
+            if matches!(root.nav, Nav::Home | Nav::Scenes) {
+                root.load_scenes(cx);
+            }
             if root.queue.is_empty() {
                 root.start_recommendation(false, cx);
             } else {
@@ -794,6 +844,7 @@ impl Root {
             if !query.trim().is_empty() {
                 root.search_input = query;
                 root.nav = Nav::Search;
+                root.on_nav_changed(cx);
                 root.run_search(cx);
             }
         }

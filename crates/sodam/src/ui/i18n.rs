@@ -1033,6 +1033,26 @@ impl Language {
             "通过 D-Bus 推送歌词与主题色，位置与外观请在 Liquid Shell 管理器调整" => {
                 "Send lyrics & accent color over D-Bus; configure layout in Liquid Shell Manager."
             }
+            "探索歌单暂不可用" => "Discovery playlists unavailable",
+            "暂无常用模式" => "No listening modes",
+            "读取探索歌单失败：{err}" => "Failed to load discovery playlists: {err}",
+            "正在读取每日推荐…" => "Loading daily recommendations…",
+            "重新获取二维码" => "Refresh QR Code",
+            "二维码反复过期，请点击「重新获取二维码」" => {
+                "QR code expired repeatedly. Click Refresh QR Code."
+            }
+            "二维码已过期，可点击「重新获取二维码」" => {
+                "QR code expired. Click Refresh QR Code."
+            }
+            "扫码等待超时，请点击「重新获取二维码」" => {
+                "QR sign-in timed out. Click Refresh QR Code."
+            }
+            "官方主节点" => "Official Primary",
+            "社区备用节点" => "Community Mirror",
+            "已切换签名服务：{}" => "Switched signing node to: {}",
+            "保存签名服务配置失败：{err}" => {
+                "Failed to save signing service config: {err}"
+            }
             _ => key,
         }
     }

@@ -281,15 +281,6 @@ impl WindowMode {
         self.label_zh()
     }
 
-    pub fn subtitle_zh(self) -> &'static str {
-        match self {
-            Self::Normal => "左侧导航 · 中央内容 · 底部播放",
-            Self::HalfScreen => "窄侧栏 · 大封面与歌词 · 分屏友好",
-            Self::Fullscreen => "水墨流光背景 · 封面歌词居中 · Esc 退出",
-            Self::Compact => "精简悬浮小窗 · 核心播放控制",
-        }
-    }
-
     pub fn next(self) -> Self {
         match self {
             Self::Normal => Self::HalfScreen,

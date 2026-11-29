@@ -68,19 +68,13 @@ fn switch_section(root: &mut Root, section: SettingsSection, cx: &mut Context<Ro
     cx.notify();
 }
 
-fn nav_group_title(label: String) -> AnyElement {
-    div()
-        .px(px(theme::space::MD))
-        .pt(px(theme::space::MD))
-        .pb(px(theme::space::XS))
-        .text_size(theme::Text::Tiny.size())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text_faint())
-        .child(label)
-        .into_any_element()
+fn settings_tab_icon_px() -> f32 {
+    ((theme::ui_font_size() as f32 * theme::Text::Small.ratio()) * 0.90)
+        .round()
+        .clamp(11.0, 15.0)
 }
 
-fn nav_item(
+fn settings_tab(
     root: &Root,
     section: SettingsSection,
     label: String,
@@ -90,78 +84,20 @@ fn nav_item(
     let selected = root.settings_section == section;
     div()
         .id(gpui::ElementId::Name(
-            format!("settings-section-{section:?}").into(),
+            format!("settings-tab-{section:?}").into(),
         ))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(theme::space::MD))
-        .h(px(theme::size::CONTROL))
+        .gap(px(theme::space::SM))
+        .min_h(px(theme::size::CONTROL))
         .px(px(theme::space::MD))
+        .py(px(theme::space::XS))
         .rounded(px(theme::radius::ROW))
         .cursor_pointer()
-        .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(theme::surface_hover()))
-        })
-        .on_click(cx.listener(move |root, _event: &ClickEvent, _window, cx| {
-            switch_section(root, section, cx);
-        }))
-        .child(
-            svg()
-                .path(icons::path(icon))
-                .size(px(theme::ICON_SM))
-                .text_color(if selected {
-                    theme::accent()
-                } else {
-                    theme::text_muted()
-                }),
-        )
-        .child(
-            div()
-                .truncate()
-                .text_size(theme::Text::Small.size())
-                .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
-                .text_color(if selected {
-                    theme::accent()
-                } else {
-                    theme::text_muted()
-                })
-                .child(label),
-        )
-        .into_any_element()
-}
-
-fn top_nav_pill(
-    root: &Root,
-    section: SettingsSection,
-    label: String,
-    icon: &'static str,
-    cx: &mut Context<Root>,
-) -> AnyElement {
-    let selected = root.settings_section == section;
-    div()
-        .id(gpui::ElementId::Name(
-            format!("settings-pill-{section:?}").into(),
-        ))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(theme::space::XS))
-        .h(px(theme::size::CONTROL_SM))
-        .px(px(theme::space::MD))
-        .rounded(px(theme::radius::PILL))
-        .cursor_pointer()
-        .bg(if selected {
-            theme::accent()
-        } else {
-            theme::surface_elevated()
-        })
-        .border_1()
-        .border_color(if selected {
-            theme::accent()
-        } else {
-            theme::border()
+        .when(selected, |this| {
+            this.bg(theme::rgba_alpha(theme::accent(), 0.14))
+                .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme::surface_hover()))
@@ -172,21 +108,23 @@ fn top_nav_pill(
         .child(
             svg()
                 .path(icons::path(icon))
-                .size(px(theme::ICON_SM))
+                .size(px(settings_tab_icon_px()))
+                .flex_none()
                 .text_color(if selected {
-                    theme::accent_foreground()
+                    theme::accent()
                 } else {
                     theme::text_muted()
                 }),
         )
         .child(
             div()
+                .whitespace_nowrap()
                 .text_size(theme::Text::Small.size())
                 .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
                 .text_color(if selected {
-                    theme::accent_foreground()
+                    theme::accent()
                 } else {
-                    theme::text()
+                    theme::text_muted()
                 })
                 .child(label),
         )
@@ -228,94 +166,49 @@ fn section_entries(root: &Root) -> [(SettingsSection, String, &'static str); 6] 
     ]
 }
 
-fn shell(root: &Root, viewport_w: f32, body: AnyElement, cx: &mut Context<Root>) -> AnyElement {
+fn shell(root: &Root, body: AnyElement, cx: &mut Context<Root>) -> AnyElement {
     let entries = section_entries(root);
-    let compact = viewport_w < 820.0;
-
-    if compact {
-        let pills = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(theme::space::XS))
-            .p(px(theme::space::SM))
-            .rounded(px(theme::radius::CARD))
-            .children(
-                entries
-                    .into_iter()
-                    .map(|(section, label, icon)| top_nav_pill(root, section, label, icon, cx)),
-            );
-
-        return div()
-            .id("settings-layout-compact")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .gap(px(theme::space::MD))
-            .child(pills)
-            .child(
-                div()
-                    .id("settings-section-scroll-compact")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .pr(px(theme::space::XS))
-                    .child(body),
-            )
-            .into_any_element();
-    }
-
-    let [account, general, playback, lyrics, storage, about] = entries;
-    let nav = div()
-        .id("settings-nav-scroll")
-        .h_full()
-        .min_h(px(0.0))
+    let tabs = div()
         .flex()
-        .flex_col()
-        .flex_none()
-        .w(px(220.0))
-        .gap(px(2.0))
-        .p(px(theme::space::SM))
-        .overflow_y_scroll()
-        .child(
-            div()
-                .px(px(theme::space::MD))
-                .py(px(theme::space::SM))
-                .text_size(theme::Text::Large.size())
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme::text())
-                .child(text(root, "设置中心", "Settings")),
-        )
-        .child(nav_group_title(text(
-            root,
-            "账户与个性化",
-            "Account & Personalization",
-        )))
-        .child(nav_item(root, account.0, account.1, account.2, cx))
-        .child(nav_item(root, general.0, general.1, general.2, cx))
-        .child(nav_group_title(text(root, "听歌与视效", "Audio & Lyrics")))
-        .child(nav_item(root, playback.0, playback.1, playback.2, cx))
-        .child(nav_item(root, lyrics.0, lyrics.1, lyrics.2, cx))
-        .child(nav_group_title(text(
-            root,
-            "存储与系统",
-            "Storage & System",
-        )))
-        .child(nav_item(root, storage.0, storage.1, storage.2, cx))
-        .child(nav_item(root, about.0, about.1, about.2, cx));
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(theme::space::XS))
+        .p(px(theme::space::XS))
+        .rounded(px(theme::radius::CARD))
+        .bg(theme::rgba_alpha(theme::surface_elevated(), 0.56))
+        .border_1()
+        .border_color(theme::rgba_alpha(theme::border(), 0.30))
+        .children(
+            entries
+                .into_iter()
+                .map(|(section, label, icon)| settings_tab(root, section, label, icon, cx)),
+        );
 
     div()
         .id("settings-layout")
         .flex()
-        .flex_row()
+        .flex_col()
         .flex_1()
         .min_h(px(0.0))
         .gap(px(theme::space::LG))
-        .child(nav)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(880.0))
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap(px(theme::space::MD))
+                .child(
+                    div()
+                        .text_size(theme::Text::Title.size())
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::text())
+                        .child(text(root, "设置", "Settings")),
+                )
+                .child(tabs),
+        )
         .child(
             div()
                 .id("settings-section-scroll")
@@ -325,7 +218,7 @@ fn shell(root: &Root, viewport_w: f32, body: AnyElement, cx: &mut Context<Root>)
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .overflow_y_scroll()
-                .pr(px(theme::space::SM))
+                .pr(px(theme::space::XS))
                 .child(
                     div()
                         .w_full()
@@ -338,23 +231,13 @@ fn shell(root: &Root, viewport_w: f32, body: AnyElement, cx: &mut Context<Root>)
         .into_any_element()
 }
 
-fn page_header(title: String) -> AnyElement {
-    div()
-        .pb(px(theme::space::XS))
-        .text_size(theme::Text::Title.size())
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme::text())
-        .child(title)
-        .into_any_element()
-}
-
 fn section_group(title: String, rows: Vec<AnyElement>) -> AnyElement {
     let total = rows.len();
     let mut inner = div()
         .flex()
         .flex_col()
         .p(px(theme::space::XS))
-        .rounded(px(14.0))
+        .rounded(px(theme::radius::CARD))
         .bg(theme::rgba_alpha(theme::surface_elevated(), 0.56))
         .border_1()
         .border_color(theme::rgba_alpha(theme::border(), 0.30));
@@ -399,7 +282,7 @@ fn segmented_row(
         .items_center()
         .gap(px(2.0))
         .p(px(3.0))
-        .rounded(px(10.0))
+        .rounded(px(theme::radius::ROW))
         .bg(theme::rgba_alpha(theme::surface(), 0.72))
         .border_1()
         .border_color(theme::rgba_alpha(theme::border(), 0.28))
@@ -414,7 +297,7 @@ fn segmented_row(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.0))
+                        .rounded(px(theme::radius::ART))
                         .cursor_pointer()
                         .when(active, |this| {
                             this.bg(theme::accent())
@@ -445,7 +328,7 @@ fn segmented_row(
         .min_h(px(44.0))
         .px(px(theme::space::MD))
         .py(px(theme::space::SM))
-        .rounded(px(10.0))
+        .rounded(px(theme::radius::ROW))
         .child(row_label(title, description.to_string()))
         .child(track)
         .into_any_element()
@@ -493,7 +376,7 @@ fn toggle_row(
         .min_h(px(44.0))
         .px(px(theme::space::MD))
         .py(px(theme::space::SM))
-        .rounded(px(10.0))
+        .rounded(px(theme::radius::ROW))
         .cursor_pointer()
         .hover(|style| style.bg(theme::rgba_alpha(theme::surface_hover(), 0.72)))
         .on_click(listener)
@@ -595,7 +478,7 @@ fn select_row(
                 .min_h(px(44.0))
                 .px(px(theme::space::MD))
                 .py(px(theme::space::SM))
-                .rounded(px(10.0))
+                .rounded(px(theme::radius::ROW))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::rgba_alpha(theme::surface_hover(), 0.72)))
                 .on_click(cx.listener(move |_root, _event: &ClickEvent, _window, cx| {
@@ -716,7 +599,7 @@ fn slider_row(
         .gap(px(6.0))
         .px(px(theme::space::MD))
         .py(px(theme::space::SM))
-        .rounded(px(10.0))
+        .rounded(px(theme::radius::ROW))
         .child(
             div()
                 .flex()
@@ -1256,7 +1139,7 @@ fn theme_preview_swatch(
         .into_any_element()
 }
 
-fn account_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn account_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let logged_in = !root.settings.cookie.trim().is_empty();
     let pal = theme::current_theme().palette();
     let is_vip = logged_in && root.account.as_ref().is_some_and(|info| info.vip);
@@ -1349,7 +1232,7 @@ fn account_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         .justify_between()
         .gap(px(theme::space::LG))
         .p(px(theme::space::LG))
-        .rounded(px(14.0))
+        .rounded(px(theme::radius::CARD))
         .bg(theme::rgba_alpha(theme::surface_elevated(), 0.56))
         .border_1()
         .border_color(if is_vip {
@@ -1551,7 +1434,7 @@ fn account_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         .justify_between()
         .gap(px(theme::space::LG))
         .p(px(theme::space::LG))
-        .rounded(px(14.0))
+        .rounded(px(theme::radius::CARD))
         .bg(theme::rgba_alpha(theme::surface_elevated(), 0.56))
         .border_1()
         .border_color(if migu_vip {
@@ -1657,23 +1540,48 @@ fn account_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         })
         .into_any_element();
 
+    let current_signer = root.settings.signer_url.trim();
+    let signer_switcher = segmented_row(
+        text(root, "签名节点", "Signing Node"),
+        "",
+        sodam_core::Settings::builtin_signers()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (name, url, _token))| {
+                let seg_id: &'static str = if idx == 0 {
+                    "signer-node-default"
+                } else {
+                    "signer-node-community"
+                };
+                let target_url = url;
+                (
+                    seg_id,
+                    root.tr(name).to_string(),
+                    current_signer == url,
+                    Box::new(cx.listener(move |root, _event: &ClickEvent, _window, cx| {
+                        root.set_signer_service(target_url, cx);
+                    })) as SegmentClick,
+                )
+            })
+            .collect(),
+    );
+
     let body = div()
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "账号与会员", "Account & VIP")))
         .child(provider_card)
         .child(hero_card)
         .child(migu_card)
         .child(section_group(
             text(root, "连接状态", "Connection"),
-            vec![diagnostics_row],
+            vec![signer_switcher, diagnostics_row],
         ))
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
-fn general_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn general_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let mut theme_cards = vec![theme_preview_swatch(
         "theme-card-system",
         text(root, "跟随系统", "Auto"),
@@ -1714,33 +1622,10 @@ fn general_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         .children(theme_cards)
         .into_any_element();
 
-    let mode_value = root.tr(root.window_mode.name_zh()).to_string();
-    let mode_options = theme::WindowMode::ALL
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(index, mode)| {
-            option_row(
-                format!("window-mode-option-{index}"),
-                format!(
-                    "{} · {}",
-                    root.tr(mode.name_zh()),
-                    root.tr(mode.subtitle_zh())
-                ),
-                root.window_mode == mode,
-                cx.listener(move |root, _event: &ClickEvent, _window, cx| {
-                    root.set_window_mode(mode, cx);
-                    OPEN_SELECT.store(0, Ordering::Relaxed);
-                }),
-            )
-        })
-        .collect::<Vec<_>>();
-
     let body = div()
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "外观与主题", "Themes & Layout")))
         .child(section_group(
             text(root, "视觉主题", "Appearance"),
             vec![
@@ -1763,14 +1648,30 @@ fn general_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         .child(section_group(
             text(root, "界面与布局", "Layout & Language"),
             vec![
-                select_row(
-                    "window-mode-select",
-                    1,
+                segmented_row(
                     text(root, "窗口模式", "Window Mode"),
-                    String::new(),
-                    mode_value,
-                    mode_options,
-                    cx,
+                    "",
+                    theme::WindowMode::ALL
+                        .into_iter()
+                        .map(|mode| {
+                            let seg_id = match mode {
+                                theme::WindowMode::Normal => "window-mode-option-0",
+                                theme::WindowMode::HalfScreen => "window-mode-option-1",
+                                theme::WindowMode::Fullscreen => "window-mode-option-2",
+                                theme::WindowMode::Compact => "window-mode-option-3",
+                            };
+                            (
+                                seg_id,
+                                root.tr(mode.name_zh()).to_string(),
+                                root.window_mode == mode,
+                                Box::new(cx.listener(
+                                    move |root, _event: &ClickEvent, _window, cx| {
+                                        root.set_window_mode(mode, cx);
+                                    },
+                                )) as SegmentClick,
+                            )
+                        })
+                        .collect(),
                 ),
                 segmented_row(
                     text(root, "播放页视图", "Playback View"),
@@ -1899,10 +1800,10 @@ fn general_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
             ],
         ))
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
-fn playback_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn playback_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let quality = if root.settings.quality.trim().is_empty() {
         "auto"
     } else {
@@ -1984,7 +1885,6 @@ fn playback_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyEle
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "播放与音质", "Playback & Audio")))
         .child(section_group(
             text(root, "音质与输出", "Audio & Output"),
             vec![
@@ -2049,7 +1949,7 @@ fn playback_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyEle
             ],
         ))
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
 fn lyrics_preview_card(root: &Root) -> AnyElement {
@@ -2125,7 +2025,7 @@ fn lyrics_preview_card(root: &Root) -> AnyElement {
     )
 }
 
-fn lyrics_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn lyrics_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let font_family = theme::LyricsFontFamily::from_key(&root.settings.lyrics_font_family);
     let align = theme::LyricsAlign::from_key(&root.settings.lyrics_align);
 
@@ -2228,7 +2128,6 @@ fn lyrics_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyEleme
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "歌词体验", "Lyrics Experience")))
         .child(lyrics_preview_card(root))
         .child(section_group(
             text(root, "播放页歌词", "Stage Lyrics"),
@@ -2510,7 +2409,7 @@ fn lyrics_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyEleme
             ],
         ))
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
 fn cache_stat_tile(label: String, value: String, sub: String, accent: gpui::Rgba) -> AnyElement {
@@ -2555,7 +2454,7 @@ fn cache_stat_tile(label: String, value: String, sub: String, accent: gpui::Rgba
         .into_any_element()
 }
 
-fn storage_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn storage_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let quality_items = [
         (
             "follow",
@@ -2778,7 +2677,6 @@ fn storage_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "下载与存储", "Downloads & Storage")))
         .child(section_group(
             text(root, "下载与导出", "Downloads"),
             vec![
@@ -2936,12 +2834,7 @@ fn storage_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
                         text(root, "清除歌曲缓存", "Clear Audio Cache"),
                         false,
                         cx.listener(|root, _event: &ClickEvent, _window, cx| {
-                            let removed = sodam_core::audio::clear_cache();
-                            let message =
-                                root.localized("已清理缓存：{} 个文件", &[removed.to_string()]);
-                            root.refresh_cache_stats(cx);
-                            root.refresh_audio_cache_index(cx);
-                            root.toast(message, cx);
+                            root.clear_all_cache(cx);
                         }),
                     ))
                     .into_any_element(),
@@ -2952,10 +2845,10 @@ fn storage_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElem
             prefetch_controls,
         ))
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
-fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElement {
+fn about_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let version = env!("CARGO_PKG_VERSION");
     let can_install = matches!(&root.update_state, UpdateState::Available(_));
     let is_installed = matches!(&root.update_state, UpdateState::Installed);
@@ -3066,7 +2959,6 @@ fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElemen
         .flex()
         .flex_col()
         .gap(px(theme::space::XL))
-        .child(page_header(text(root, "系统与关于", "System & About")))
         .child(section_group(
             text(root, "系统与性能", "System & Performance"),
             vec![
@@ -3161,18 +3053,17 @@ fn about_view(root: &Root, viewport_w: f32, cx: &mut Context<Root>) -> AnyElemen
         ))
         .child(brand_card)
         .into_any_element();
-    shell(root, viewport_w, body, cx)
+    shell(root, body, cx)
 }
 
-pub(crate) fn settings_view(root: &Root, window: &Window, cx: &mut Context<Root>) -> AnyElement {
-    let viewport_w = f32::from(window.viewport_size().width).max(320.0);
+pub(crate) fn settings_view(root: &Root, _window: &Window, cx: &mut Context<Root>) -> AnyElement {
     match root.settings_section {
-        SettingsSection::Account => account_view(root, viewport_w, cx),
-        SettingsSection::General => general_view(root, viewport_w, cx),
-        SettingsSection::Playback => playback_view(root, viewport_w, cx),
-        SettingsSection::Lyrics => lyrics_view(root, viewport_w, cx),
-        SettingsSection::Storage => storage_view(root, viewport_w, cx),
-        SettingsSection::About => about_view(root, viewport_w, cx),
+        SettingsSection::Account => account_view(root, cx),
+        SettingsSection::General => general_view(root, cx),
+        SettingsSection::Playback => playback_view(root, cx),
+        SettingsSection::Lyrics => lyrics_view(root, cx),
+        SettingsSection::Storage => storage_view(root, cx),
+        SettingsSection::About => about_view(root, cx),
     }
 }
 

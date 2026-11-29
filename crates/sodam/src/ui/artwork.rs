@@ -13,7 +13,7 @@ use crate::ui::{icons, theme};
 /// * 没有封面时画一个抬升面 + 音符图标，保证列表行的视觉重量一致，
 ///   不会出现「有的行有图、有的行塌成一条线」。
 pub fn cover(path: Option<PathBuf>, size: f32, radius: f32) -> AnyElement {
-    match path.filter(|path| path.exists()) {
+    match path {
         Some(path) => img(path)
             .w(px(size))
             .h(px(size))
@@ -42,7 +42,7 @@ pub fn cover(path: Option<PathBuf>, size: f32, radius: f32) -> AnyElement {
 
 /// 大尺寸封面加载态：背景占位 + 旋转圆圈。
 pub fn cover_loading(path: Option<PathBuf>, size: f32, radius: f32) -> AnyElement {
-    match path.filter(|path| path.exists()) {
+    match path {
         Some(path) => cover(Some(path), size, radius),
         None => div()
             .relative()

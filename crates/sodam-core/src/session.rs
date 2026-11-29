@@ -253,10 +253,20 @@ impl Session {
         use crate::login::{LoginProgress, LoginStatus};
         use libresoda::model::QRLoginStatus;
 
-        let result = self
-            .pumpkin
-            .check_qr(token)
-            .map_err(|err| anyhow::anyhow!("轮询失败: {err}"))?;
+        let result = match self.pumpkin.check_qr(token) {
+            Ok(result) => result,
+            // 服务端/local 会话记录没了，是「过期」这个正常结局，不是传输失败。
+            Err(err) if is_expired_qr_session(&err) => {
+                return Ok(LoginProgress {
+                    status: LoginStatus::Expired,
+                    message: String::new(),
+                    cookie: String::new(),
+                    need_second_verify: false,
+                    rate_limited: false,
+                });
+            }
+            Err(err) => return Err(anyhow::anyhow!("轮询失败: {err}")),
+        };
         let status = match result.status {
             QRLoginStatus::Waiting => LoginStatus::Waiting,
             QRLoginStatus::Scanned => LoginStatus::Scanned,
@@ -678,9 +688,30 @@ impl Session {
     }
 }
 
+/// 轮询扫码状态时，libresoda 用 `NotFound` 表达「这份二维码会话已经没了」。
+fn is_expired_qr_session(err: &libresoda::error::SodaError) -> bool {
+    matches!(
+        err,
+        libresoda::error::SodaError::NotFound(message) if message.contains("会话已过期")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_expired_session_errors_count_as_expiry() {
+        use libresoda::error::SodaError;
+
+        assert!(is_expired_qr_session(&SodaError::not_found(
+            "汽水二维码会话已过期，请重新生成"
+        )));
+        assert!(!is_expired_qr_session(&SodaError::not_found(
+            "汽水扫码失败（403）"
+        )));
+        assert!(!is_expired_qr_session(&SodaError::http("连接超时")));
+    }
 
     #[test]
     fn session_builds_without_network() {

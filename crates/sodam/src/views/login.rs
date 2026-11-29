@@ -83,31 +83,65 @@ pub fn login_modal(root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
             )
             .child(close_button(root.language, cx))
             .into_any_element(),
-        LoginState::LoggedIn(_) | LoginState::Failed(_) => div()
-            .w(px(320.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(theme::space::LG))
-            .p(px(theme::space::XL))
-            .rounded(px(theme::radius::CARD))
-            .bg(theme::surface_elevated())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
-            .child(
-                div()
-                    .text_size(theme::Text::Small.size())
-                    .text_color(theme::text_muted())
-                    .child(match &root.login {
-                        LoginState::Failed(err) => root
-                            .language
-                            .textf("登录失败：{err}", std::slice::from_ref(err)),
-                        _ => root.tr("已登录").to_string(),
-                    }),
-            )
-            .child(close_button(root.language, cx))
-            .into_any_element(),
+        LoginState::LoggedIn(_) | LoginState::Failed(_) => {
+            let is_failed = matches!(&root.login, LoginState::Failed(_));
+            div()
+                .w(px(320.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(theme::space::LG))
+                .p(px(theme::space::XL))
+                .rounded(px(theme::radius::CARD))
+                .bg(theme::surface_elevated())
+                .border_1()
+                .border_color(theme::border())
+                .shadow_lg()
+                .child(
+                    div()
+                        .text_size(theme::Text::Small.size())
+                        .text_color(theme::text_muted())
+                        .child(match &root.login {
+                            LoginState::Failed(err) => root
+                                .language
+                                .textf("登录失败：{err}", std::slice::from_ref(err)),
+                            _ => root.tr("已登录").to_string(),
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(theme::space::SM))
+                        .when(is_failed, |this| {
+                            this.child(
+                                div()
+                                    .id("login-retry-qr")
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(theme::space::XS))
+                                    .px(px(theme::space::MD))
+                                    .h(px(theme::size::CONTROL_SM))
+                                    .rounded(px(theme::radius::PILL))
+                                    .bg(theme::accent())
+                                    .text_color(theme::accent_foreground())
+                                    .cursor_pointer()
+                                    .hover(|style| style.layer_scale(1.03))
+                                    .text_size(theme::Text::Tiny.size())
+                                    .on_click(cx.listener(
+                                        |root, _event: &ClickEvent, _window, cx| {
+                                            root.start_login(cx);
+                                        },
+                                    ))
+                                    .child(root.tr("重新获取二维码")),
+                            )
+                        })
+                        .child(close_button(root.language, cx)),
+                )
+                .into_any_element()
+        }
     };
 
     let scrim = div()

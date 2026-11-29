@@ -1,7 +1,7 @@
 //! 左侧导航栏与响应式紧凑导航：品牌区 + 「我的音乐」分组 + 导航行 + 主题/模式快捷切换。
 //!
 //! 支持三种响应式形态：
-//! 1. **完整侧边栏 (`render`)**：宽屏普通模式下展示图标 + 文字 + 中式主题徽章；
+//! 1. **完整侧边栏 (`render`)**：宽屏普通模式下展示图标 + 文字 + 音源切换；
 //! 2. **紧凑图标栏 (`render_compact`)**：半屏播放模式或中等窄窗（`< 980px`）自动收窄为 `64px` 图标轨；
 //! 3. **顶部横向导航条 (`render_top_nav`)**：竖向窄窗口（`< 680px`）下转为顶部紧凑胶囊导航，不挤压内容宽度。
 
@@ -11,6 +11,32 @@ use sodam_core::MusicProvider;
 
 use crate::app::{Nav, Root, SettingsSection};
 use crate::ui::{icons, theme};
+
+const SIDEBAR_PAD_X: f32 = theme::space::MD;
+const SIDEBAR_PAD_Y: f32 = theme::space::MD;
+const ROW_PAD_X: f32 = theme::space::MD;
+const ROW_PAD_Y: f32 = theme::space::SM;
+const ICON_TEXT_GAP: f32 = theme::space::SM;
+const INTRA_GROUP_GAP: f32 = theme::space::XS;
+const INTER_GROUP_GAP: f32 = theme::space::LG;
+
+fn nav_icon_px() -> f32 {
+    (theme::ui_font_size() as f32 * 0.90)
+        .round()
+        .clamp(11.0, 17.0)
+}
+
+fn top_nav_icon_px() -> f32 {
+    ((theme::ui_font_size() as f32 * theme::Text::Small.ratio()) * 0.90)
+        .round()
+        .clamp(10.0, 15.0)
+}
+
+fn nav_row_height() -> f32 {
+    (theme::ui_font_size() as f32 + 26.0)
+        .round()
+        .max(f32::from(theme::nav_row()))
+}
 
 /// 导航项的图标名（Lucide 线性图标）。
 fn icon_name(nav: Nav) -> &'static str {
@@ -73,7 +99,7 @@ fn provider_badge(provider: MusicProvider, size_px: f32) -> AnyElement {
         .items_center()
         .justify_center()
         .size(px(size_px))
-        .rounded(px(theme::radius::ROW))
+        .rounded(px(theme::radius::ART))
         .overflow_hidden()
         .child(img(asset).size(px(size_px)))
         .into_any_element()
@@ -92,12 +118,14 @@ fn nav_row(nav: Nav, label: String, selected: bool, cx: &mut Context<Root>) -> A
     };
     div()
         .id(("nav", nav as usize))
+        .w_full()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(theme::space::MD))
-        .h(theme::nav_row())
-        .px(px(theme::space::MD))
+        .gap(px(ICON_TEXT_GAP))
+        .min_h(px(nav_row_height()))
+        .px(px(ROW_PAD_X))
+        .py(px(ROW_PAD_Y))
         .rounded(px(theme::radius::ROW))
         .cursor_pointer()
         .when(selected, |this| {
@@ -115,7 +143,7 @@ fn nav_row(nav: Nav, label: String, selected: bool, cx: &mut Context<Root>) -> A
         .child(
             svg()
                 .path(icons::path(icon_name(nav)))
-                .size(px(theme::ICON))
+                .size(px(nav_icon_px()))
                 .flex_none()
                 .text_color(icon_color),
         )
@@ -137,6 +165,9 @@ fn nav_icon_cell(nav: Nav, selected: bool, cx: &mut Context<Root>) -> AnyElement
         .size(px(40.0))
         .rounded(px(theme::radius::ROW))
         .cursor_pointer()
+        .when(selected, |this| {
+            this.bg(theme::rgba_alpha(theme::accent(), 0.12))
+        })
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme::surface_hover()).layer_scale(1.04))
         })
@@ -146,7 +177,7 @@ fn nav_icon_cell(nav: Nav, selected: bool, cx: &mut Context<Root>) -> AnyElement
         .child(
             svg()
                 .path(icons::path(icon_name(nav)))
-                .size(px(theme::ICON))
+                .size(px(nav_icon_px()))
                 .flex_none()
                 .text_color(icon_color),
         )
@@ -155,10 +186,10 @@ fn nav_icon_cell(nav: Nav, selected: bool, cx: &mut Context<Root>) -> AnyElement
 
 fn section_label(text: &str) -> impl IntoElement {
     div()
-        .px(px(theme::space::MD))
-        .pt(px(theme::space::LG))
-        .pb(px(theme::space::SM))
-        .text_size(theme::Text::Tiny.size())
+        .px(px(ROW_PAD_X))
+        .pb(px(theme::space::XS))
+        .text_size(theme::Text::Small.size())
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme::text_faint())
         .child(text.to_string())
 }
@@ -205,18 +236,18 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .w(px(theme::SIDEBAR_W))
         .h_full()
         .flex_none()
-        .p(px(theme::space::MD))
-        .gap(px(theme::space::XS))
+        .px(px(SIDEBAR_PAD_X))
+        .py(px(SIDEBAR_PAD_Y))
+        .gap(px(INTER_GROUP_GAP))
         .child(
             // 品牌与数据源切换区：点击切换 汽水音乐 / 咪咕音乐（透明融于一体背景）
             div()
+                .w_full()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(4.0))
-                .px(px(2.0))
-                .py(px(theme::space::XS))
+                .gap(px(INTRA_GROUP_GAP))
                 .child(
                     div()
                         .id("provider-switcher-btn")
@@ -225,10 +256,11 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .items_center()
                         .flex_1()
                         .min_w(px(0.0))
+                        .min_h(px(nav_row_height()))
                         .overflow_hidden()
-                        .gap(px(6.0))
-                        .px(px(6.0))
-                        .py(px(6.0))
+                        .gap(px(ICON_TEXT_GAP))
+                        .px(px(ROW_PAD_X))
+                        .py(px(ROW_PAD_Y))
                         .rounded(px(theme::radius::ROW))
                         .cursor_pointer()
                         .when(root.provider_menu_open, |this| {
@@ -239,24 +271,22 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                             root.provider_menu_open = !root.provider_menu_open;
                             cx.notify();
                         }))
-                        .child(provider_badge(root.active_provider(), 24.0))
-                        .child({
-                            let title_px = (theme::ui_font_size() as f32 * 1.16)
-                                .round()
-                                .clamp(15.0, 18.0);
-                            div()
-                                .whitespace_nowrap()
-                                .text_size(px(title_px))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(theme::text())
-                                .child(root.provider_display_name(root.active_provider()))
-                        })
+                        .child(provider_badge(root.active_provider(), 20.0))
                         .child(
                             div()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(theme::Text::Body.size())
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(theme::text())
+                                .child(root.provider_display_name(root.active_provider())),
+                        )
+                        .child(
+                            svg()
+                                .path(icons::path("chevron-down"))
+                                .size(px(nav_icon_px()))
                                 .flex_none()
-                                .text_size(theme::Text::Tiny.size())
-                                .text_color(theme::text_muted())
-                                .child("▾"),
+                                .text_color(theme::text_muted()),
                         ),
                 )
                 .child(
@@ -266,7 +296,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(26.0))
+                        .size(px(theme::size::CONTROL))
                         .rounded(px(theme::radius::ROW))
                         .cursor_pointer()
                         .hover(|style| style.bg(theme::surface_hover()))
@@ -277,15 +307,36 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .child(
                             svg()
                                 .path(icons::path("chevron-left"))
-                                .size(px(theme::ICON_SM))
+                                .size(px(nav_icon_px()))
                                 .text_color(theme::text_muted()),
                         ),
                 ),
         )
-        .children(main_items)
-        .child(section_label(root.tr("我的音乐")))
-        .children(library_items)
-        .child(div().flex_1())
+        .child(
+            div()
+                .id("sidebar-nav-scroll")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(INTER_GROUP_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(INTRA_GROUP_GAP))
+                        .children(main_items),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(INTRA_GROUP_GAP))
+                        .child(section_label(root.tr("我的音乐")))
+                        .children(library_items),
+                ),
+        )
         .child(nav_row(
             Nav::Settings,
             root.nav_display_label(Nav::Settings),
@@ -296,18 +347,20 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
 
 /// 渲染紧凑图标侧边栏（半屏模式或 `< 980px` 窗口自动收窄）。
 pub fn render_compact(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
-    let navs = [
-        Nav::Home,
-        Nav::Scenes,
-        Nav::Search,
-        Nav::Lyrics,
+    let main_navs = [Nav::Home, Nav::Scenes, Nav::Search, Nav::Lyrics];
+    let library_navs = [
         Nav::Liked,
         Nav::Library,
         Nav::LocalMusic,
+        Nav::LocalPlaylists,
         Nav::Recent,
         Nav::Downloads,
     ];
-    let items: Vec<AnyElement> = navs
+    let main_items: Vec<AnyElement> = main_navs
+        .into_iter()
+        .map(|nav| nav_icon_cell(nav, is_nav_active(root, nav), cx))
+        .collect();
+    let library_items: Vec<AnyElement> = library_navs
         .into_iter()
         .map(|nav| nav_icon_cell(nav, is_nav_active(root, nav), cx))
         .collect();
@@ -319,51 +372,82 @@ pub fn render_compact(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .w(px(theme::SIDEBAR_COMPACT_W))
         .h_full()
         .flex_none()
-        .py(px(theme::space::MD))
-        .gap(px(theme::space::XS))
+        .px(px(SIDEBAR_PAD_X))
+        .py(px(SIDEBAR_PAD_Y))
+        .gap(px(INTER_GROUP_GAP))
         .child(
             div()
-                .id("sidebar-compact-logo")
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
-                .size(px(36.0))
-                .rounded(px(theme::radius::ROW))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::surface_hover()))
-                .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
-                    root.provider_menu_open = !root.provider_menu_open;
-                    cx.notify();
-                }))
-                .child(provider_badge(root.active_provider(), 26.0)),
-        )
-        .child(
-            div()
-                .id("sidebar-expand-btn")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(36.0))
-                .h(px(26.0))
-                .mb(px(theme::space::XS))
-                .rounded(px(theme::radius::ROW))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::surface_hover()))
-                .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
-                    if root.window_mode == theme::WindowMode::HalfScreen {
-                        root.set_window_mode(theme::WindowMode::Normal, cx);
-                    }
-                    root.set_sidebar_collapsed(false, cx);
-                }))
+                .gap(px(INTRA_GROUP_GAP))
                 .child(
-                    svg()
-                        .path(icons::path("chevron-right"))
-                        .size(px(theme::ICON_SM))
-                        .text_color(theme::text_muted()),
+                    div()
+                        .id("sidebar-compact-logo")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(40.0))
+                        .rounded(px(theme::radius::ROW))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
+                            root.provider_menu_open = !root.provider_menu_open;
+                            cx.notify();
+                        }))
+                        .child(provider_badge(root.active_provider(), 24.0)),
+                )
+                .child(
+                    div()
+                        .id("sidebar-expand-btn")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(40.0))
+                        .rounded(px(theme::radius::ROW))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
+                            if root.window_mode == theme::WindowMode::HalfScreen {
+                                root.set_window_mode(theme::WindowMode::Normal, cx);
+                            }
+                            root.set_sidebar_collapsed(false, cx);
+                        }))
+                        .child(
+                            svg()
+                                .path(icons::path("chevron-right"))
+                                .size(px(nav_icon_px()))
+                                .text_color(theme::text_muted()),
+                        ),
                 ),
         )
-        .children(items)
-        .child(div().flex_1())
+        .child(
+            div()
+                .id("sidebar-compact-scroll")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(INTER_GROUP_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(INTRA_GROUP_GAP))
+                        .children(main_items),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(INTRA_GROUP_GAP))
+                        .children(library_items),
+                ),
+        )
         .child(nav_icon_cell(Nav::Settings, root.nav == Nav::Settings, cx))
 }
 
@@ -378,6 +462,7 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         Nav::Lyrics,
         Nav::Settings,
     ];
+    let icon_px = top_nav_icon_px();
     let items: Vec<AnyElement> = navs
         .into_iter()
         .map(|nav| {
@@ -388,9 +473,10 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(theme::space::XS))
-                .h(px(30.0))
-                .px(px(theme::space::SM))
+                .gap(px(ICON_TEXT_GAP))
+                .min_h(px(theme::size::CONTROL_SM))
+                .px(px(ROW_PAD_X))
+                .py(px(theme::space::XS))
                 .rounded(px(theme::radius::PILL))
                 .cursor_pointer()
                 .bg(if active {
@@ -411,7 +497,7 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .child(
                     svg()
                         .path(icons::path(icon_name(nav)))
-                        .size(px(theme::ICON_SM))
+                        .size(px(icon_px))
                         .text_color(if active {
                             theme::accent()
                         } else {
@@ -428,9 +514,9 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(theme::space::XS))
+        .gap(px(INTRA_GROUP_GAP))
         .w_full()
-        .px(px(theme::space::MD))
+        .px(px(SIDEBAR_PAD_X))
         .py(px(theme::space::SM))
         .child(
             div()
@@ -438,9 +524,10 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(theme::space::XS))
-                .h(px(30.0))
-                .px(px(theme::space::SM))
+                .gap(px(ICON_TEXT_GAP))
+                .min_h(px(theme::size::CONTROL_SM))
+                .px(px(ROW_PAD_X))
+                .py(px(theme::space::XS))
                 .rounded(px(theme::radius::PILL))
                 .bg(theme::surface_elevated())
                 .cursor_pointer()
@@ -458,10 +545,10 @@ pub fn render_top_nav(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .child(root.provider_display_name(root.active_provider())),
                 )
                 .child(
-                    div()
-                        .text_size(theme::Text::Tiny.size())
-                        .text_color(theme::text_muted())
-                        .child("▾"),
+                    svg()
+                        .path(icons::path("chevron-down"))
+                        .size(px(icon_px))
+                        .text_color(theme::text_muted()),
                 ),
         )
         .children(items)
@@ -500,9 +587,10 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(theme::space::MD))
-            .px(px(theme::space::MD))
-            .py(px(theme::space::SM))
+            .min_h(px(44.0))
+            .gap(px(ICON_TEXT_GAP))
+            .px(px(ROW_PAD_X))
+            .py(px(ROW_PAD_Y))
             .rounded(px(theme::radius::ROW))
             .cursor_pointer()
             .when(selected, |this| this.bg(theme::surface_selected()))
@@ -536,7 +624,7 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     .child(
                         div()
                             .truncate()
-                            .text_size(theme::Text::Tiny.size())
+                            .text_size(theme::Text::Small.size())
                             .text_color(theme::text_muted())
                             .child(sub),
                     ),
@@ -545,7 +633,7 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 this.child(
                     svg()
                         .path(icons::path("check"))
-                        .size(px(theme::ICON_SM))
+                        .size(px(nav_icon_px()))
                         .text_color(theme::accent()),
                 )
             })
@@ -573,12 +661,12 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .id("provider-popover-card")
         .absolute()
         .top(px(top_offset))
-        .left(px(theme::space::MD))
+        .left(px(SIDEBAR_PAD_X))
         .w(px(252.0))
         .p(px(theme::space::SM))
         .flex()
         .flex_col()
-        .gap(px(theme::space::XS))
+        .gap(px(INTRA_GROUP_GAP))
         .rounded(px(theme::radius::CARD))
         .bg(theme::surface_elevated())
         .border_1()
@@ -589,9 +677,9 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         })
         .child(
             div()
-                .px(px(theme::space::MD))
-                .py(px(4.0))
-                .text_size(theme::Text::Tiny.size())
+                .px(px(ROW_PAD_X))
+                .py(px(theme::space::XS))
+                .text_size(theme::Text::Small.size())
                 .text_color(theme::text_faint())
                 .child(root.tr("流光音乐 · 切换音源")),
         )
@@ -609,7 +697,7 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             div()
                 .h(px(1.0))
                 .mx(px(theme::space::SM))
-                .my(px(2.0))
+                .my(px(theme::space::XS))
                 .bg(theme::border()),
         )
         .child(
@@ -619,8 +707,9 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .px(px(theme::space::MD))
-                .py(px(theme::space::SM))
+                .min_h(px(nav_row_height()))
+                .px(px(ROW_PAD_X))
+                .py(px(ROW_PAD_Y))
                 .rounded(px(theme::radius::ROW))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()))
@@ -635,7 +724,7 @@ pub fn provider_popover(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 .child(
                     svg()
                         .path(icons::path("chevron-right"))
-                        .size(px(theme::ICON_SM))
+                        .size(px(top_nav_icon_px()))
                         .text_color(theme::text_muted()),
                 ),
         );

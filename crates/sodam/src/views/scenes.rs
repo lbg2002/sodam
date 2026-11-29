@@ -8,10 +8,15 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let cards = root.scene_cards.clone();
     let scenes = root.scenes.clone();
     let recent = root.recent.clone();
+    let daily_arc = root.home_daily_tracks.clone();
     let daily_tracks: Vec<sodam_core::models::TrackItem> =
-        root.queue.tracks().iter().take(6).cloned().collect();
+        daily_arc.iter().take(6).cloned().collect();
 
     if cards.is_empty() && scenes.is_empty() && daily_tracks.is_empty() {
+        let is_loading = root.scene_modes_state == crate::app::SceneModesState::Loading
+            || root.loading_scene_cards
+            || root.loading_home_daily
+            || root.loading_recommendation;
         return div()
             .size_full()
             .flex()
@@ -19,7 +24,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             .items_center()
             .justify_center()
             .gap(px(theme::space::MD))
-            .child(if root.loading_scenes || root.loading_recommendation {
+            .child(if is_loading {
                 loading_state(root.tr("正在准备推荐内容…")).into_any_element()
             } else {
                 empty_state("music", root.tr("暂无推荐内容，可点击下方按钮加载")).into_any_element()
@@ -35,7 +40,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     .cursor_pointer()
                     .on_click(cx.listener(|root, _event: &ClickEvent, _window, cx| {
                         root.load_scenes(cx);
-                        root.start_recommendation(false, cx);
+                        root.load_home_daily_tracks(cx);
                     }))
                     .child(root.tr("加载今日推荐")),
             )
@@ -55,7 +60,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let featured_count = featured
         .as_ref()
         .map(|c| c.playlist.track_count.to_string())
-        .unwrap_or_else(|| root.queue.len().max(12).to_string());
+        .unwrap_or_else(|| daily_arc.len().max(12).to_string());
 
     let card_cover_size = (root.content_density.card_size() - 14.0).clamp(116.0, 162.0);
     let card_box_w = card_cover_size + 16.0;
@@ -125,6 +130,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             let title = track.title.clone();
             let artist = track.artist.clone();
             let album = track.album.clone();
+            let play_list = daily_arc.clone();
             div()
                 .id(("home-daily-track", idx))
                 .flex()
@@ -140,7 +146,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()).layer_scale(1.012))
                 .on_click(cx.listener(move |root, _event: &ClickEvent, _window, cx| {
-                    root.jump_in_queue(idx, cx);
+                    root.play_from_arc(play_list.clone(), idx, cx);
                     root.open_playback(cx);
                 }))
                 .child(cover(cover_path, 48.0, theme::radius::ART))
@@ -416,7 +422,7 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             )
         })
         // 每日推荐
-        .when(!daily_items.is_empty(), |this| {
+        .when(!daily_items.is_empty() || root.loading_home_daily, |this| {
             this.child(
                 div()
                     .flex()
@@ -437,20 +443,23 @@ pub(crate) fn home_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                                     .cursor_pointer()
                                     .on_click(cx.listener(
                                         |root, _event: &ClickEvent, _window, cx| {
-                                            root.start_recommendation(true, cx);
+                                            root.load_home_daily_tracks(cx);
                                         },
                                     ))
                                     .child(root.tr("刷新日推")),
                             ),
                     )
-                    .child(
+                    .child(if daily_items.is_empty() {
+                        loading_state(root.tr("正在读取每日推荐…")).into_any_element()
+                    } else {
                         div()
                             .flex()
                             .flex_row()
                             .flex_wrap()
                             .gap(px(theme::space::MD))
-                            .children(daily_items),
-                    ),
+                            .children(daily_items)
+                            .into_any_element()
+                    }),
             )
         })
         // 推荐歌单
@@ -545,13 +554,16 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let cards = root.scene_cards.clone();
     let covers = root.covers.clone();
     let cover_requests = root.cover_requests.clone();
+    let active_provider = root.active_provider();
     let selected_scene = root
         .recommendation
         .as_ref()
+        .filter(|source| source.provider == active_provider)
         .and_then(|source| source.scene.as_ref())
         .map(|scene| scene.sub_queue_type.clone());
-    let _loading_scenes = root.loading_scenes;
+    let modes_state = root.scene_modes_state;
     let loading_cards = root.loading_scene_cards;
+    let cards_failed = root.scene_cards_failed;
     let card_count = cards.len();
     let entity = cx.entity();
     let common_columns = root.scenes_common_columns.max(1);
@@ -561,7 +573,7 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let width_slot = root.scenes_width.clone();
 
     // 首次加载是整页状态：不要同时显示“读取模式/暂无歌单/加载更多”。
-    if root.loading_scenes && cards.is_empty() {
+    if modes_state == crate::app::SceneModesState::Loading && cards.is_empty() {
         return div()
             .size_full()
             .flex()
@@ -587,6 +599,50 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         else if index <= common_rows {
             let row = index - 1;
             if scenes.is_empty() {
+                let state_el = match modes_state {
+                    crate::app::SceneModesState::Idle | crate::app::SceneModesState::Loading => {
+                        loading_state(language.text("正在读取常用模式…"))
+                    }
+                    crate::app::SceneModesState::Ready => {
+                        empty_state("radio", language.text("暂无常用模式"))
+                    }
+                    crate::app::SceneModesState::Failed => div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(theme::space::MD))
+                        .child(
+                            div()
+                                .text_size(theme::Text::Small.size())
+                                .text_color(theme::text_muted())
+                                .child(language.text("常用模式暂不可用")),
+                        )
+                        .child(
+                            div()
+                                .id("retry-scene-modes")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(theme::size::CONTROL_SM))
+                                .px(px(theme::space::MD))
+                                .rounded(px(theme::radius::PILL))
+                                .bg(theme::surface_elevated())
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme::surface_hover()))
+                                .text_size(theme::Text::Tiny.size())
+                                .text_color(theme::text_muted())
+                                .on_click({
+                                    let entity = entity.clone();
+                                    move |_event: &ClickEvent, _window, cx: &mut gpui::App| {
+                                        entity.update(cx, |root, cx| {
+                                            root.retry_scene_modes(cx);
+                                        });
+                                    }
+                                })
+                                .child(language.text("重试")),
+                        )
+                        .into_any_element(),
+                };
                 return div()
                     .id("scene-modes-loading")
                     .w_full()
@@ -594,7 +650,7 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(loading_state(language.text("正在读取常用模式…")))
+                    .child(state_el)
                     .into_any_element();
             }
             let mut row_element = div()
@@ -773,6 +829,8 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 if cards.is_empty() {
                     let state = if loading_cards {
                         loading_state(language.text("正在读取探索歌单…"))
+                    } else if cards_failed {
+                        empty_state("list-music", language.text("探索歌单暂不可用"))
                     } else {
                         empty_state("list-music", language.text("暂无探索歌单"))
                     };
@@ -820,6 +878,8 @@ pub(crate) fn scenes_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                             .text_color(theme::text_muted())
                             .child(if loading_cards {
                                 language.text("正在加载…").to_string()
+                            } else if card_count == 0 {
+                                language.text("重试加载").to_string()
                             } else {
                                 language.textf(
                                     "加载更多探索歌单（当前 {} 张）",

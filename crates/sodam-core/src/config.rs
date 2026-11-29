@@ -137,6 +137,9 @@ pub struct Settings {
 pub const DEFAULT_SIGNER_URL: &str = "https://signer.lingchuanbio.com/sign";
 const PREVIOUS_SIGNER_URL: &str = "http://103.236.75.83:8899/sign";
 pub const DEFAULT_SIGNER_TOKEN: &str = "b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359";
+/// 内置社区公共签名服务（issue #321 楼主提供）。
+pub const BUILTIN_COMMUNITY_SIGNER_URL: &str = "https://signer.xxx91n.com/sign";
+pub const BUILTIN_COMMUNITY_SIGNER_TOKEN: &str = "79a91f8685c343e2cc6ade18ada6ccaadcd17578cf1cea59";
 const LEGACY_SIGNER_URL: &str = "http://222.186.10.201:8921/sign";
 const LEGACY_SIGNER_TOKEN: &str = "05f8089b8c5f60c63f2a6dcfe1028d28ee2725a504f3e59b";
 
@@ -353,6 +356,31 @@ impl Settings {
         !self.cookie.trim().is_empty() && !self.signer_url.trim().is_empty()
     }
 
+    /// 内置公共签名服务节点（官方默认 + 社区备用）。
+    pub fn builtin_signers() -> [(&'static str, &'static str, &'static str); 2] {
+        [
+            ("官方主节点", DEFAULT_SIGNER_URL, DEFAULT_SIGNER_TOKEN),
+            (
+                "社区备用节点",
+                BUILTIN_COMMUNITY_SIGNER_URL,
+                BUILTIN_COMMUNITY_SIGNER_TOKEN,
+            ),
+        ]
+    }
+
+    /// 切换内置签名服务节点并同步更新 `signer_url` 与 `signer_token`。
+    pub fn select_builtin_signer(&mut self, url: &str) -> bool {
+        let target = url.trim();
+        for (_name, builtin_url, builtin_token) in Self::builtin_signers() {
+            if builtin_url == target {
+                self.signer_url = builtin_url.to_string();
+                self.signer_token = builtin_token.to_string();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn merged_with_env(mut self) -> Self {
         let pairs = [
             ("SODA_COOKIE", &mut self.cookie),
@@ -532,6 +560,28 @@ mod tests {
         assert!(loaded.language.is_empty());
         assert!(loaded.is_ready_for_vip());
         assert!(!Settings::default().is_ready_for_vip());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_signer_switch_updates_url_and_token_and_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodam-signer-switch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("config.json");
+        let mut settings = Settings::default();
+        assert_eq!(settings.signer_url, DEFAULT_SIGNER_URL);
+        assert_eq!(settings.signer_token, DEFAULT_SIGNER_TOKEN);
+        assert!(settings.select_builtin_signer(BUILTIN_COMMUNITY_SIGNER_URL));
+        assert_eq!(settings.signer_url, BUILTIN_COMMUNITY_SIGNER_URL);
+        assert_eq!(settings.signer_token, BUILTIN_COMMUNITY_SIGNER_TOKEN);
+        settings.save_to(&path).unwrap();
+        let reloaded = Settings::load_from(&path);
+        assert_eq!(reloaded.signer_url, BUILTIN_COMMUNITY_SIGNER_URL);
+        assert_eq!(reloaded.signer_token, BUILTIN_COMMUNITY_SIGNER_TOKEN);
+        assert!(!settings.select_builtin_signer("https://unknown.invalid/sign"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

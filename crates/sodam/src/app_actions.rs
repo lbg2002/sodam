@@ -13,8 +13,17 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{status_label, LoginState, Nav, QueueOrigin, Root, ROW_BATCH};
+use super::{status_label, LoginState, Nav, QueueOrigin, Root, SceneModesState, ROW_BATCH};
 use sodam_core::queue::Queue;
+
+fn should_auto_load_scene_page(
+    cards_empty: bool,
+    cards_loading: bool,
+    modes: SceneModesState,
+) -> bool {
+    (cards_empty && !cards_loading && !matches!(modes, SceneModesState::Failed))
+        || modes.needs_request()
+}
 
 /// QR 登录会话生成的设备身份必须与签名器和 Cookie 一起用于 VIP 取流。
 /// 之前只保存了 Cookie，账号接口能识别为 SVIP，但 App 取流端点会回退到试听。
@@ -57,11 +66,9 @@ impl Root {
         self.settings = settings;
 
         // 重置浏览态缓存（保留正在播放的音频与当前播放队列，避免切源误停歌）
-        self.scenes = Arc::new(Vec::new());
-        self.scene_cards = Arc::new(Vec::new());
-        self.scenes_list.reset(0);
-        self.loading_scenes = false;
-        self.loading_scene_cards = false;
+        self.reset_scene_state();
+        self.playlists_seq = self.playlists_seq.wrapping_add(1);
+        self.liked_seq = self.liked_seq.wrapping_add(1);
         self.playlists.clear();
         self.open_playlist = None;
         self.loading_library = false;
@@ -104,8 +111,12 @@ impl Root {
             self.settings_section = crate::app::SettingsSection::Account;
             self.set_nav(Nav::Settings, cx);
         } else {
+            if self.settings.can_browse_active_provider() {
+                // 切换音乐源后无论当前停在哪个页面，立即刷新新音源的推荐与听歌模式（不改动待播放队列）
+                self.load_scenes(cx);
+                self.load_home_daily_tracks(cx);
+            }
             match self.nav {
-                Nav::Home | Nav::Scenes => self.load_scenes(cx),
                 Nav::Library if self.settings.is_provider_logged_in(provider) => {
                     self.load_playlists(cx)
                 }
@@ -119,6 +130,59 @@ impl Root {
         let msg = self.localized("已切换音源：{}", &[name]);
         self.status = msg.clone();
         self.toast(msg, cx);
+    }
+
+    pub fn set_signer_service(&mut self, url: &str, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        if !next.select_builtin_signer(url) {
+            return;
+        }
+        let save_res = if let Some(session) = self.session.as_mut() {
+            session.apply(next.clone())
+        } else {
+            next.save()
+        };
+        match save_res {
+            Ok(()) => {
+                self.settings = next;
+                let label = Settings::builtin_signers()
+                    .into_iter()
+                    .find(|(_, builtin_url, _)| *builtin_url == url)
+                    .map(|(name, _, _)| self.tr(name).to_string())
+                    .unwrap_or_else(|| url.to_string());
+                let msg = self.localized("已切换签名服务：{}", &[label]);
+                self.status = msg.clone();
+                self.toast(msg, cx);
+            }
+            Err(err) => {
+                self.set_status("保存签名服务配置失败：{err}", &[err.to_string()]);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn clear_all_cache(&mut self, cx: &mut Context<Self>) {
+        let removed = sodam_core::audio::clear_cache();
+        self.covers = Arc::new(std::collections::HashMap::new());
+        self.original_covers.clear();
+        if let Ok(mut attempted) = self.cover_attempted.lock() {
+            attempted.clear();
+        }
+        if let Ok(mut attempted) = self.original_cover_attempted.lock() {
+            attempted.clear();
+        }
+        if let Some(track) = self
+            .pending_track
+            .clone()
+            .or_else(|| self.queue.current().cloned())
+        {
+            self.ensure_covers(std::slice::from_ref(&track.cover), cx);
+            self.ensure_original_cover(&track.cover, cx);
+        }
+        let message = self.localized("已清理缓存：{} 个文件", &[removed.to_string()]);
+        self.refresh_cache_stats(cx);
+        self.refresh_audio_cache_index(cx);
+        self.toast(message, cx);
     }
 
     pub fn open_migu_login_modal(&mut self, cx: &mut Context<Self>) {
@@ -1491,8 +1555,18 @@ impl Root {
 
     /// 创建二维码并在后台轮询扫码状态；成功后写入 Cookie。
     pub fn start_login(&mut self, cx: &mut Context<Self>) {
+        self.start_login_inner(true, cx);
+    }
+
+    fn start_login_inner(&mut self, reset_budget: bool, cx: &mut Context<Self>) {
         let language = self.language;
         let settings = self.settings.clone();
+        self.login_epoch = self.login_epoch.wrapping_add(1);
+        let epoch = self.login_epoch;
+        if reset_budget {
+            self.login_refreshed_at = None;
+            self.login_auto_refresh_count = 0;
+        }
         // 让 libresoda 将本次二维码会话的 device_id/install_id 写到私有临时状态，
         // 登录成功后迁移到 config.json，避免 VIP 取流缺少匹配设备指纹。
         let qr_state_path = Settings::config_path().with_file_name("qr-state.json");
@@ -1508,6 +1582,9 @@ impl Root {
                 Ok(created) => created,
                 Err(err) => {
                     let _ = this.update(cx, |root, cx| {
+                        if root.login_epoch != epoch {
+                            return;
+                        }
                         root.login = LoginState::Failed(
                             root.localized("创建二维码失败：{err}", &[err.to_string()]),
                         );
@@ -1523,6 +1600,9 @@ impl Root {
                 Ok(matrix) => matrix,
                 Err(err) => {
                     let _ = this.update(cx, |root, cx| {
+                        if root.login_epoch != epoch {
+                            return;
+                        }
                         root.login = LoginState::Failed(
                             root.localized("二维码编码失败：{err}", &[err.to_string()]),
                         );
@@ -1533,6 +1613,9 @@ impl Root {
             };
             let token = created.token.clone();
             let _ = this.update(cx, |root, cx| {
+                if root.login_epoch != epoch {
+                    return;
+                }
                 root.login = LoginState::Waiting {
                     matrix,
                     token: token.clone(),
@@ -1542,7 +1625,7 @@ impl Root {
                 cx.notify();
             });
 
-            // 轮询：libresoda 内部有 2.5s 最小间隔 + 5s 限流冷却，这里 3s 一次足够温和
+            // 轮询：libresoda 内部有 2.5s 最小间隔 + 5s 限流冷却
             // 二次验证窗口只自动拉起一次（误关可重试登录流程）；完成后轮询自动领取结果
             let mut verify_window_opened = false;
             for _ in 0..80 {
@@ -1550,6 +1633,12 @@ impl Root {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(6))
                     .await;
+                let same_epoch = this
+                    .update(cx, |root, _cx| root.login_epoch == epoch)
+                    .unwrap_or(false);
+                if !same_epoch {
+                    return;
+                }
                 let poll_settings = settings.clone();
                 let poll_token = token.clone();
                 let poll = cx.background_spawn(async move {
@@ -1560,6 +1649,9 @@ impl Root {
                     Err(err) => {
                         // 单次失败（限流 / 网络抖动）不该结束整个登录流程，继续等下一轮
                         let _ = this.update(cx, |root, cx| {
+                            if root.login_epoch != epoch {
+                                return;
+                            }
                             if let LoginState::Waiting { status, .. } = &mut root.login {
                                 *status = language
                                     .textf("轮询异常（会自动重试）：{err}", &[err.to_string()]);
@@ -1578,6 +1670,9 @@ impl Root {
                 let finished = result.is_finished();
                 if finished {
                     let _ = this.update(cx, |root, cx| {
+                        if root.login_epoch != epoch {
+                            return;
+                        }
                         match root.session.as_mut() {
                             Some(session) => {
                                 let mut next = session.settings().clone();
@@ -1609,11 +1704,16 @@ impl Root {
                         clear_qr_device_state();
                         root.login = LoginState::Idle;
                         root.login_modal_open = false;
-                        cx.notify();
-                    });
-                    let _ = this.update(cx, |root, cx| {
+                        root.reset_scene_state();
                         root.refresh_account(cx);
-                        root.load_liked_ids(cx);
+                        if root.active_provider() == MusicProvider::Soda {
+                            root.load_liked_ids(cx);
+                            root.load_home_daily_tracks(cx);
+                            if matches!(root.nav, Nav::Home | Nav::Scenes) {
+                                root.load_scenes(cx);
+                            }
+                        }
+                        cx.notify();
                     });
                     return;
                 }
@@ -1625,43 +1725,87 @@ impl Root {
                 }
                 let expired = result.is_terminal_failure();
                 if result.need_second_verify && !verify_window_opened {
-                    verify_window_opened = true;
-                    // 自动拉起验证窗口（libresoda 会经签名页桥接官方验证组件）；
-                    // 用户在窗口里完成验证后，下一次轮询会拿到登录成功
-                    let open_settings = settings.clone();
-                    let open_token = token.clone();
-                    let open = cx.background_spawn(async move {
-                        Session::new(open_settings).open_second_verify(&open_token)
-                    });
-                    let message = match open.await {
-                        Ok(_) => language
-                            .text("已打开二次验证窗口，请在其中完成验证")
-                            .to_string(),
-                        Err(err) => language.textf(
-                            "打开二次验证窗口失败：{err}，请改用官方客户端导出 Cookie",
-                            &[err.to_string()],
-                        ),
-                    };
-                    let _ = this.update(cx, |root, cx| {
-                        root.status = message;
-                        cx.notify();
-                    });
+                    let still_current = this
+                        .update(cx, |root, _cx| root.login_epoch == epoch)
+                        .unwrap_or(false);
+                    if still_current {
+                        verify_window_opened = true;
+                        // 自动拉起验证窗口（libresoda 会经签名页桥接官方验证组件）；
+                        // 用户在窗口里完成验证后，下一次轮询会拿到登录成功
+                        let open_settings = settings.clone();
+                        let open_token = token.clone();
+                        let open = cx.background_spawn(async move {
+                            Session::new(open_settings).open_second_verify(&open_token)
+                        });
+                        let message = match open.await {
+                            Ok(_) => language
+                                .text("已打开二次验证窗口，请在其中完成验证")
+                                .to_string(),
+                            Err(err) => language.textf(
+                                "打开二次验证窗口失败：{err}，请改用官方客户端导出 Cookie",
+                                &[err.to_string()],
+                            ),
+                        };
+                        let _ = this.update(cx, |root, cx| {
+                            if root.login_epoch != epoch {
+                                return;
+                            }
+                            root.status = message;
+                            cx.notify();
+                        });
+                    }
                 }
                 let _ = this.update(cx, |root, cx| {
+                    if root.login_epoch != epoch {
+                        return;
+                    }
                     if let LoginState::Waiting { status: slot, .. } = &mut root.login {
                         *slot = status;
                     }
                     cx.notify();
                 });
                 if expired {
-                    // 过期就自动换一张新码（会话只有 3 分钟，用户常常来不及扫/确认）
+                    // 过期只在弹层仍开着、未短时间反复过期且未超出自动换码次数时自动换一张新码
                     let _ = this.update(cx, |root, cx| {
+                        if root.login_epoch != epoch || !root.login_modal_open {
+                            return;
+                        }
+                        let now = std::time::Instant::now();
+                        let too_soon = root
+                            .login_refreshed_at
+                            .is_some_and(|at| now.saturating_duration_since(at).as_secs() < 30);
+                        if too_soon || root.login_auto_refresh_count >= 3 {
+                            root.login = LoginState::Failed(
+                                language
+                                    .text("二维码反复过期，请点击「重新获取二维码」")
+                                    .to_string(),
+                            );
+                            root.status = language
+                                .text("二维码已过期，可点击「重新获取二维码」")
+                                .to_string();
+                            cx.notify();
+                            return;
+                        }
+                        root.login_refreshed_at = Some(now);
+                        root.login_auto_refresh_count =
+                            root.login_auto_refresh_count.saturating_add(1);
                         root.status = language.text("二维码已过期，正在自动换新码…").to_string();
-                        root.start_login(cx);
+                        root.start_login_inner(false, cx);
                     });
                     return;
                 }
             }
+            let _ = this.update(cx, |root, cx| {
+                if root.login_epoch != epoch || !root.login_modal_open {
+                    return;
+                }
+                root.login = LoginState::Failed(
+                    language
+                        .text("扫码等待超时，请点击「重新获取二维码」")
+                        .to_string(),
+                );
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -2256,8 +2400,129 @@ impl Root {
         self.scenes_list_items = count;
     }
 
-    pub fn load_scenes(&mut self, cx: &mut Context<Self>) {
-        if self.loading_scenes {
+    pub(crate) fn reset_scene_state(&mut self) {
+        self.scene_modes_seq = self.scene_modes_seq.wrapping_add(1);
+        self.scene_cards_seq = self.scene_cards_seq.wrapping_add(1);
+        self.home_daily_seq = self.home_daily_seq.wrapping_add(1);
+        self.scenes = Arc::new(Vec::new());
+        self.scene_cards = Arc::new(Vec::new());
+        self.home_daily_tracks = Arc::new(Vec::new());
+        self.scene_modes_state = SceneModesState::Idle;
+        self.loading_scene_cards = false;
+        self.scene_cards_failed = false;
+        self.loading_home_daily = false;
+        self.home_daily_error = None;
+        self.scenes_list.reset(0);
+        self.scenes_list_items = 0;
+    }
+
+    /// 独立刷新首页「每日推荐」曲目（不修改正在播放的队列）。
+    pub fn load_home_daily_tracks(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.can_browse_active_provider() {
+            return;
+        }
+        self.home_daily_seq = self.home_daily_seq.wrapping_add(1);
+        let request_seq = self.home_daily_seq;
+        let expected_provider = self.active_provider();
+        self.loading_home_daily = true;
+        self.home_daily_error = None;
+        cx.notify();
+
+        let settings = self.settings.clone();
+        let work = cx.background_spawn(async move {
+            sodam_core::library::recommended_start(&Session::new(settings))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |root, cx| {
+                if root.home_daily_seq != request_seq || root.active_provider() != expected_provider
+                {
+                    return;
+                }
+                root.loading_home_daily = false;
+                match result {
+                    Ok(start) => {
+                        let covers: Vec<String> = start
+                            .tracks
+                            .iter()
+                            .take(6)
+                            .map(|track| track.cover.clone())
+                            .collect();
+                        root.home_daily_tracks = Arc::new(start.tracks);
+                        root.home_daily_error = None;
+                        root.ensure_covers(&covers, cx);
+                    }
+                    Err(err) => {
+                        root.home_daily_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_scene_modes(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !self.settings.can_browse_active_provider() {
+            return;
+        }
+        if !force && !self.scene_modes_state.needs_request() {
+            return;
+        }
+        self.scene_modes_seq = self.scene_modes_seq.wrapping_add(1);
+        let request_seq = self.scene_modes_seq;
+        let expected_provider = self.active_provider();
+        self.scene_modes_state = SceneModesState::Loading;
+        self.status = self.tr("正在读取听歌模式…").to_string();
+        cx.notify();
+
+        let settings = self.settings.clone();
+        let work = cx.background_spawn(async move {
+            let session = Session::new(settings);
+            sodam_core::library::scene_modes(&session)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |root, cx| {
+                if root.scene_modes_seq != request_seq
+                    || root.active_provider() != expected_provider
+                {
+                    return;
+                }
+                match result {
+                    Ok(modes) => {
+                        let covers: Vec<String> = modes
+                            .iter()
+                            .map(|scene| scene.cover.clone())
+                            .filter(|cover| !cover.is_empty())
+                            .collect();
+                        root.scenes = Arc::new(modes);
+                        root.scene_modes_state = SceneModesState::Ready;
+                        root.sync_scenes_list();
+                        root.ensure_covers(&covers, cx);
+                    }
+                    Err(err) => {
+                        root.scene_modes_state = SceneModesState::Failed;
+                        root.status = root.localized("读取听歌模式失败：{err}", &[err.to_string()]);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn retry_scene_modes(&mut self, cx: &mut Context<Self>) {
+        self.load_scene_modes(true, cx);
+    }
+
+    pub fn load_scene_cards(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.can_browse_active_provider() {
+            return;
+        }
+        if self.loading_scene_cards {
+            self.status = self.tr("正在加载…").to_string();
+            cx.notify();
             return;
         }
         let initial_load = self.scene_cards.is_empty();
@@ -2267,36 +2532,29 @@ impl Root {
             .iter()
             .filter_map(|card| card.inner_block_id.parse().ok())
             .collect();
-        self.loading_scenes = true;
-        self.loading_scene_cards = !initial_load;
+        self.scene_cards_seq = self.scene_cards_seq.wrapping_add(1);
+        let request_seq = self.scene_cards_seq;
+        self.loading_scene_cards = true;
+        if initial_load {
+            self.scene_cards_failed = false;
+        }
         if std::env::var("SODAM_SCENE_LOG").is_ok() {
             eprintln!(
-                "[scenes] load_more start existing={} loading={}",
-                existing_ids.len(),
-                self.loading_scene_cards
+                "[scenes] load_cards start initial={} existing={}",
+                initial_load,
+                existing_ids.len()
             );
         }
         self.status = if initial_load {
-            self.tr("正在读取听歌模式…").to_string()
+            self.tr("正在读取探索歌单…").to_string()
         } else {
             self.tr("正在加载更多探索歌单…").to_string()
         };
         cx.notify();
+
         let settings = self.settings.clone();
         let work = cx.background_spawn(async move {
             let session = Session::new(settings);
-            let mut mode_error = None;
-            let mut card_error = None;
-            let mut modes = Vec::new();
-            let mut cards = Vec::new();
-
-            if initial_load {
-                match sodam_core::library::scene_modes(&session) {
-                    Ok(value) => modes = value,
-                    Err(err) => mode_error = Some(err.to_string()),
-                }
-            }
-
             let result = if initial_load {
                 sodam_core::library::scene_discover_cards(&session).and_then(|mut cards| {
                     if cards.is_empty() {
@@ -2312,56 +2570,49 @@ impl Root {
             } else {
                 sodam_core::library::scene_discover_cards_more(&session, &[])
             };
-            match result {
-                Ok(value) => cards = value,
-                Err(err) => card_error = Some(err.to_string()),
-            }
-            cards.retain(|card| {
-                card.inner_block_id
-                    .parse::<u64>()
-                    .map(|id| !existing_ids.contains(&id))
-                    .unwrap_or(true)
-            });
-            Ok::<_, anyhow::Error>((modes, cards, mode_error, card_error))
+            result.map(|mut cards| {
+                cards.retain(|card| {
+                    card.inner_block_id
+                        .parse::<u64>()
+                        .map(|id| !existing_ids.contains(&id))
+                        .unwrap_or(true)
+                });
+                cards
+            })
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
-                root.loading_scenes = false;
+                if root.scene_cards_seq != request_seq || root.active_provider() != active_provider
+                {
+                    return;
+                }
                 root.loading_scene_cards = false;
                 match result {
-                    Ok((modes, cards, mode_error, card_error)) => {
-                        if std::env::var("SODAM_SCENE_LOG").is_ok() {
-                            eprintln!("[scenes] load_more applied cards={} modes={} mode_error={:?} card_error={:?}", cards.len(), modes.len(), mode_error, card_error);
-                        }
-                        let mut covers: Vec<String> = cards
+                    Ok(cards) => {
+                        let covers: Vec<String> = cards
                             .iter()
                             .map(|card| card.playlist.cover.clone())
                             .collect();
-                        covers.extend(
-                            modes
-                                .iter()
-                                .map(|scene| scene.cover.clone())
-                                .filter(|cover| !cover.is_empty()),
-                        );
                         let added = cards.len();
-                        if !modes.is_empty() {
-                            root.scenes = Arc::new(modes);
-                        }
                         let mut all_cards = root.scene_cards.as_ref().clone();
                         all_cards.extend(cards);
                         root.scene_cards = Arc::new(all_cards);
+                        root.scene_cards_failed = false;
                         root.sync_scenes_list();
                         root.ensure_covers(&covers, cx);
-                        root.status = if let Some(err) = mode_error.or(card_error) {
-                            root.localized("读取听歌模式失败：{err}", &[err])
-                        } else if added == 0 {
+                        root.status = if added == 0 {
                             root.tr("没有更多探索歌单").to_string()
                         } else {
-                            root.localized("探索歌单已追加 {} 张",&[added.to_string()])
+                            root.localized("探索歌单已追加 {} 张", &[added.to_string()])
                         };
                     }
-                    Err(err) => root.status = root.localized("读取听歌模式失败：{err}", &[err.to_string()]),
+                    Err(err) => {
+                        if root.scene_cards.is_empty() {
+                            root.scene_cards_failed = true;
+                        }
+                        root.status = root.localized("读取探索歌单失败：{err}", &[err.to_string()]);
+                    }
                 }
                 cx.notify();
             });
@@ -2369,14 +2620,33 @@ impl Root {
         .detach();
     }
 
+    pub fn load_scenes(&mut self, cx: &mut Context<Self>) {
+        if self.scene_modes_state.needs_request() {
+            self.load_scene_modes(false, cx);
+        }
+        if !self.loading_scene_cards {
+            self.load_scene_cards(cx);
+        }
+    }
+
     pub fn start_scene_queue(&mut self, scene: SceneItem, cx: &mut Context<Self>) {
+        let target_provider = if scene.sub_queue_type.starts_with("migu_") {
+            MusicProvider::Migu
+        } else {
+            self.active_provider()
+        };
         let origin = QueueOrigin::FeedMode(scene.sub_queue_type.clone());
-        if self.queue_origin == origin {
+        if self.queue_origin == origin
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|source| source.provider == target_provider)
+        {
             self.open_playback(cx);
             return;
         }
         let scene_name = self.scene_display_text(&scene.sub_queue_type, &scene.text);
-        self.begin_queue_switch(origin, &scene_name, cx);
+        let (switch_seq, nav_seq) = self.begin_queue_switch(origin, &scene_name, cx);
         self.loading_recommendation = true;
         self.recommendation_request_seq = self.recommendation_request_seq.wrapping_add(1);
         let request_seq = self.recommendation_request_seq;
@@ -2390,11 +2660,16 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
-                if root.recommendation_request_seq != request_seq {
+                if root.recommendation_request_seq != request_seq
+                    || root.queue_switch_seq != switch_seq
+                {
                     return;
                 }
                 root.loading_recommendation = false;
                 root.switching_queue = None;
+                if root.nav_seq != nav_seq {
+                    return;
+                }
                 match result {
                     Ok(start) => {
                         root.activate_recommended_queue(
@@ -2468,9 +2743,14 @@ impl Root {
         cx.notify();
     }
 
-    /// 点击「推荐」：如果当前已是推荐队列，只打开播放页；否则替换队列。
+    /// 点击「推荐」：如果当前已是同音源推荐队列，只打开播放页；否则替换队列。
     pub fn activate_recommendation(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.queue_origin, QueueOrigin::Feed) {
+        if matches!(self.queue_origin, QueueOrigin::Feed)
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|source| source.provider == self.active_provider())
+        {
             self.set_nav(Nav::Lyrics, cx);
             self.lyrics_return_nav = Some(Nav::Home);
             cx.notify();
@@ -2479,18 +2759,26 @@ impl Root {
         self.start_recommendation(true, cx);
     }
 
+    pub(crate) fn abandon_queue_switch(&mut self) {
+        self.queue_switch_seq = self.queue_switch_seq.wrapping_add(1);
+        self.recommendation_request_seq = self.recommendation_request_seq.wrapping_add(1);
+        self.switching_queue = None;
+        self.loading_recommendation = false;
+    }
+
     pub(crate) fn begin_queue_switch(
         &mut self,
         origin: QueueOrigin,
         label: &str,
         cx: &mut Context<Self>,
-    ) {
+    ) -> (u64, u64) {
         self.switching_queue = Some(origin.clone());
         self.switching_label = label.to_string();
         self.set_nav(Nav::Lyrics, cx);
         if self.lyrics_return_nav.is_none() {
             self.lyrics_return_nav = Some(Nav::Home);
         }
+        self.queue_switch_seq = self.queue_switch_seq.wrapping_add(1);
         self.engine.stop();
         self.playing = false;
         self.pending_track = None;
@@ -2501,6 +2789,7 @@ impl Root {
         self.loading_lyrics = false;
         self.playback_error = None;
         self.invalidate_prefetch();
+        (self.queue_switch_seq, self.nav_seq)
     }
 
     pub(crate) fn ensure_playback_assets(&mut self, track: TrackItem, cx: &mut Context<Self>) {
@@ -2537,7 +2826,8 @@ impl Root {
             return;
         }
         self.loading_recommendation = true;
-        self.begin_queue_switch(QueueOrigin::Feed, self.tr("推荐队列"), cx);
+        let (switch_seq, nav_seq) =
+            self.begin_queue_switch(QueueOrigin::Feed, self.tr("推荐队列"), cx);
         self.recommendation_request_seq = self.recommendation_request_seq.wrapping_add(1);
         let request_seq = self.recommendation_request_seq;
         self.status = self.tr("正在加载推荐队列…").to_string();
@@ -2550,11 +2840,16 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
-                if root.recommendation_request_seq != request_seq {
+                if root.recommendation_request_seq != request_seq
+                    || root.queue_switch_seq != switch_seq
+                {
                     return;
                 }
                 root.loading_recommendation = false;
                 root.switching_queue = None;
+                if root.nav_seq != nav_seq {
+                    return;
+                }
                 match result {
                     Ok(start) => {
                         root.activate_recommended_queue(
@@ -2589,12 +2884,13 @@ impl Root {
                 let Some(radio) = card.radio.clone() else {
                     return;
                 };
-                self.begin_queue_switch(
+                self.recommendation_request_seq = self.recommendation_request_seq.wrapping_add(1);
+                self.loading_recommendation = false;
+                let (switch_seq, nav_seq) = self.begin_queue_switch(
                     QueueOrigin::Radio(radio.radio_id.clone()),
                     &card.playlist.title,
                     cx,
                 );
-                self.loading_playlist = true;
                 self.set_status(
                     "正在加载电台「{}」…",
                     std::slice::from_ref(&card.playlist.title),
@@ -2609,8 +2905,13 @@ impl Root {
                 cx.spawn(async move |this, cx| {
                     let result = work.await;
                     let _ = this.update(cx, |root, cx| {
-                        root.loading_playlist = false;
+                        if root.queue_switch_seq != switch_seq {
+                            return;
+                        }
                         root.switching_queue = None;
+                        if root.nav_seq != nav_seq {
+                            return;
+                        }
                         match result {
                             Ok(tracks) if !tracks.is_empty() => {
                                 root.queue.replace(tracks, 0);
@@ -2651,15 +2952,13 @@ impl Root {
 
     /// 听歌模式探索卡：直接播放整张歌单，不进入详情页。
     pub fn start_scene_playlist(&mut self, playlist: PlaylistItem, cx: &mut Context<Self>) {
-        if self.loading_playlist {
-            return;
-        }
-        self.begin_queue_switch(
+        self.recommendation_request_seq = self.recommendation_request_seq.wrapping_add(1);
+        self.loading_recommendation = false;
+        let (switch_seq, nav_seq) = self.begin_queue_switch(
             QueueOrigin::Playlist(playlist.id.clone()),
             &playlist.title,
             cx,
         );
-        self.loading_playlist = true;
         self.set_status("正在加载歌单「{}」…", std::slice::from_ref(&playlist.title));
         cx.notify();
 
@@ -2672,7 +2971,13 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
-                root.loading_playlist = false;
+                if root.queue_switch_seq != switch_seq {
+                    return;
+                }
+                root.switching_queue = None;
+                if root.nav_seq != nav_seq {
+                    return;
+                }
                 match result {
                     Ok(tracks) if !tracks.is_empty() => {
                         root.queue.replace(tracks, 0);
@@ -2681,7 +2986,6 @@ impl Root {
                         root.playback_error = None;
                         root.queue_origin = QueueOrigin::Playlist(playlist.id.clone());
                         root.recommendation = None;
-                        root.switching_queue = None;
                         root.sync_queue_cache();
                         let covers: Vec<String> = root
                             .queue
@@ -2714,6 +3018,11 @@ impl Root {
         };
         if !source.has_more
             || self.loading_recommendation
+            || self.switching_queue.is_some()
+            || !matches!(
+                self.queue_origin,
+                QueueOrigin::Feed | QueueOrigin::FeedMode(_)
+            )
             || (source.provider == MusicProvider::Soda && self.settings.cookie.trim().is_empty())
         {
             return;
@@ -2775,6 +3084,8 @@ impl Root {
         settings.cookie.clear();
 
         if self.active_provider() == MusicProvider::Soda {
+            self.abandon_queue_switch();
+            self.reset_scene_state();
             self.engine.stop();
             self.playing = false;
             self.pending_track = None;
@@ -2789,6 +3100,8 @@ impl Root {
 
             self.results = Arc::new(Vec::new());
             self.searching = false;
+            self.playlists_seq = self.playlists_seq.wrapping_add(1);
+            self.liked_seq = self.liked_seq.wrapping_add(1);
             self.playlists.clear();
             self.liked = Arc::new(Vec::new());
             self.liked_ids = Arc::new(HashSet::new());
@@ -2800,6 +3113,7 @@ impl Root {
             self.set_nav(Nav::Settings, cx);
         }
 
+        self.login_epoch = self.login_epoch.wrapping_add(1);
         self.account = None;
         self.login = LoginState::Idle;
         self.login_modal_open = false;
@@ -3285,12 +3599,30 @@ impl Root {
     ///
     /// 未登录时其他页面一律进不去（登录入口在设置 → 账户）。
     pub fn on_nav_changed(&mut self, cx: &mut Context<Self>) {
+        self.nav_seq = self.nav_seq.wrapping_add(1);
         let provider = self.active_provider();
         let can_browse = self.settings.can_browse_active_provider();
         let logged_in = self.settings.is_provider_logged_in(provider);
         match self.nav {
-            Nav::Home | Nav::Scenes
-                if can_browse && self.scene_cards.is_empty() && !self.loading_scenes =>
+            Nav::Home if can_browse => {
+                if self.home_daily_tracks.is_empty() && !self.loading_home_daily {
+                    self.load_home_daily_tracks(cx);
+                }
+                if should_auto_load_scene_page(
+                    self.scene_cards.is_empty(),
+                    self.loading_scene_cards,
+                    self.scene_modes_state,
+                ) {
+                    self.load_scenes(cx);
+                }
+            }
+            Nav::Scenes
+                if can_browse
+                    && should_auto_load_scene_page(
+                        self.scene_cards.is_empty(),
+                        self.loading_scene_cards,
+                        self.scene_modes_state,
+                    ) =>
             {
                 self.load_scenes(cx)
             }
@@ -3394,6 +3726,9 @@ impl Root {
             return;
         }
         let settings = self.settings.clone();
+        self.playlists_seq = self.playlists_seq.wrapping_add(1);
+        let req_seq = self.playlists_seq;
+        let expected_provider = self.active_provider();
         self.loading_library = true;
         self.status = self.tr("正在读取歌单…").to_string();
         cx.notify();
@@ -3404,6 +3739,9 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
+                if root.playlists_seq != req_seq || root.active_provider() != expected_provider {
+                    return;
+                }
                 root.loading_library = false;
                 match result {
                     Ok(playlists) => {
@@ -3554,6 +3892,9 @@ impl Root {
             return;
         }
         let settings = self.settings.clone();
+        self.liked_seq = self.liked_seq.wrapping_add(1);
+        let req_seq = self.liked_seq;
+        let expected_provider = self.active_provider();
         self.loading_liked = true;
         self.status = self.tr("正在读取我喜欢的音乐…").to_string();
         cx.notify();
@@ -3564,6 +3905,9 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |root, cx| {
+                if root.liked_seq != req_seq || root.active_provider() != expected_provider {
+                    return;
+                }
                 root.loading_liked = false;
                 match result {
                     Ok(tracks) => {
@@ -3645,6 +3989,7 @@ impl Root {
         if tracks.is_empty() {
             return;
         }
+        self.abandon_queue_switch();
         let title = tracks
             .get(index)
             .map(|track| track.title.clone())

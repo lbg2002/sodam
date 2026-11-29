@@ -198,9 +198,60 @@ fn sync_progress(state: &Arc<Mutex<PlaybackSnapshot>>, player: &rodio::Player) {
     }
 }
 
+/// 探测系统默认输出设备的稳定 ID（`None` = 现在拿不到默认设备）。
+fn probe_default_output_id() -> Option<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let device = host.default_output_device()?;
+    device.id().ok().map(|id| id.to_string())
+}
+
+/// 默认输出设备轮询节流：播放线程 30ms 一个 tick，67 个 tick ≈ 2 秒。
+const DEVICE_POLL_TICKS: u8 = 67;
+
+/// 默认输出设备变化检测。
+///
+/// 初次探测为空（启动时没有设备）不算切换，避免启动瞬间误重建。
+/// 探测失败（一瞬间拿不到默认设备）也不算切换，避免把正在播的歌打断。
+struct DeviceWatcher {
+    last: Option<String>,
+    ticks: u8,
+}
+
+impl DeviceWatcher {
+    fn new(initial: Option<String>) -> Self {
+        Self {
+            last: initial,
+            ticks: 0,
+        }
+    }
+
+    /// 每个 tick 调用一次；返回 `true` 表示默认设备确实换了。
+    fn poll(&mut self, probe: &mut impl FnMut() -> Option<String>) -> bool {
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks < DEVICE_POLL_TICKS {
+            return false;
+        }
+        self.ticks = 0;
+        let Some(current) = probe() else {
+            return false;
+        };
+        let changed = match &self.last {
+            Some(previous) => *previous != current,
+            None => false,
+        };
+        self.last = Some(current);
+        changed
+    }
+}
+
+fn open_default_output() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    rodio::DeviceSinkBuilder::open_default_sink()
+}
+
 fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
     // 打不开输出设备就把错误记在快照里，后续命令照常消费（界面不崩）
-    let output = match rodio::DeviceSinkBuilder::open_default_sink() {
+    let mut output = match open_default_output() {
         Ok(device) => Some(device),
         Err(err) => {
             set_error(&state, format!("音频设备不可用：{err}"));
@@ -209,6 +260,8 @@ fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
     };
 
     let mut player: Option<rodio::Player> = None;
+    let mut current_path: Option<PathBuf> = None;
+    let mut device_watcher = DeviceWatcher::new(probe_default_output_id());
     let mut fading_out: Option<(rodio::Player, std::time::Instant, std::time::Duration, f32)> =
         None;
     let mut gain = 1.0_f32;
@@ -268,6 +321,42 @@ fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
                     }
                 }
             }
+            // 设备切换放在「播完」判定之后，避免恰好播完时吞掉自动下一首。
+            if device_watcher.poll(&mut probe_default_output_id) {
+                if let Ok(new_device) = open_default_output() {
+                    if let Some((old, _, _, _)) = fading_out.take() {
+                        old.stop();
+                    }
+                    let resume = player.take().and_then(|current| {
+                        let was_empty = current.empty();
+                        let was_paused = current.is_paused();
+                        let pos = current.get_pos();
+                        current.stop();
+                        if was_empty {
+                            return None;
+                        }
+                        let path = current_path.as_ref()?;
+                        let file = std::fs::File::open(path).ok()?;
+                        let decoder = rodio::Decoder::new(std::io::BufReader::new(file)).ok()?;
+                        Some((decoder, was_paused, pos))
+                    });
+                    if let Some((decoder, was_paused, pos)) = resume {
+                        let new_player = rodio::Player::connect_new(new_device.mixer());
+                        let volume = state.lock().map(|snap| snap.volume).unwrap_or(1.0);
+                        new_player.set_volume((volume * gain).clamp(0.0, 2.0));
+                        new_player.append(decoder);
+                        let _ = new_player.try_seek(pos);
+                        if was_paused {
+                            new_player.pause();
+                        } else {
+                            new_player.play();
+                        }
+                        sync_progress(&state, &new_player);
+                        player = Some(new_player);
+                    }
+                    output = Some(new_device);
+                }
+            }
             continue;
         };
         match command {
@@ -277,6 +366,18 @@ fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
                 quality,
             } => {
                 let previous = player.take();
+                if output.is_none() {
+                    match open_default_output() {
+                        Ok(device) => output = Some(device),
+                        Err(err) => {
+                            if let Some(prev) = previous {
+                                prev.stop();
+                            }
+                            set_error(&state, format!("音频设备不可用，无法播放：{err}"));
+                            continue;
+                        }
+                    }
+                }
                 let Some(device) = &output else {
                     set_error(&state, "音频设备不可用，无法播放".to_string());
                     continue;
@@ -295,6 +396,7 @@ fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
                         continue;
                     }
                 };
+                current_path = Some(path);
                 let new_player = rodio::Player::connect_new(device.mixer());
                 let volume = state.lock().map(|snap| snap.volume).unwrap_or(1.0);
                 let effective = (volume * gain).clamp(0.0, 2.0);
@@ -374,6 +476,7 @@ fn audio_thread(rx: Receiver<Command>, state: Arc<Mutex<PlaybackSnapshot>>) {
                 }
             }
             Command::Stop => {
+                current_path = None;
                 if let Some(current) = player.take() {
                     current.stop();
                 }
@@ -1007,5 +1110,74 @@ mod tests {
         assert!(!audio_dir.join("orphan-lossless.quality").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn advance_watcher(
+        watcher: &mut DeviceWatcher,
+        probe: &mut impl FnMut() -> Option<String>,
+    ) -> Vec<bool> {
+        (0..DEVICE_POLL_TICKS)
+            .map(|_| watcher.poll(probe))
+            .collect()
+    }
+
+    #[test]
+    fn device_watcher_throttles_and_reports_single_change() {
+        let device: std::rc::Rc<std::cell::RefCell<Option<String>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Some("dev:speaker".to_string())));
+        let mut watcher = DeviceWatcher::new(device.borrow().clone());
+        let mut probe = || device.borrow().clone();
+
+        // 设备未变：一轮完整节流周期不触发
+        assert!(advance_watcher(&mut watcher, &mut probe)
+            .iter()
+            .all(|changed| !changed));
+
+        // 切换到耳机：该轮只在满 DEVICE_POLL_TICKS 时上报一次
+        *device.borrow_mut() = Some("dev:usb-dac".to_string());
+        let results = advance_watcher(&mut watcher, &mut probe);
+        assert_eq!(results.iter().filter(|changed| **changed).count(), 1);
+        assert!(results[usize::from(DEVICE_POLL_TICKS) - 1]);
+
+        // 下一轮继续稳定：不再重复触发
+        assert!(advance_watcher(&mut watcher, &mut probe)
+            .iter()
+            .all(|changed| !changed));
+    }
+
+    #[test]
+    fn device_watcher_ignores_unknown_start_and_transient_failures() {
+        let device: std::rc::Rc<std::cell::RefCell<Option<String>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut watcher = DeviceWatcher::new(None);
+        let mut probe = || device.borrow().clone();
+
+        // 启动无设备后首次发现设备：只采纳，不触发切换
+        *device.borrow_mut() = Some("dev:builtin".to_string());
+        assert!(advance_watcher(&mut watcher, &mut probe)
+            .iter()
+            .all(|changed| !changed));
+
+        // 瞬时探测失败：不触发
+        *device.borrow_mut() = None;
+        assert!(advance_watcher(&mut watcher, &mut probe)
+            .iter()
+            .all(|changed| !changed));
+
+        // 恢复原设备：不触发
+        *device.borrow_mut() = Some("dev:builtin".to_string());
+        assert!(advance_watcher(&mut watcher, &mut probe)
+            .iter()
+            .all(|changed| !changed));
+
+        // 换到新设备：触发一次
+        *device.borrow_mut() = Some("dev:headphones".to_string());
+        assert_eq!(
+            advance_watcher(&mut watcher, &mut probe)
+                .iter()
+                .filter(|changed| **changed)
+                .count(),
+            1
+        );
     }
 }

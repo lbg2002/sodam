@@ -1602,7 +1602,10 @@ impl Render for Root {
                 cx.listener(|root, event: &gpui::KeyDownEvent, _window, cx| {
                     let key = event.keystroke.key.as_str();
                     if key.eq_ignore_ascii_case("escape") {
-                        if root.immersive_menu_open {
+                        if matches!(root.update_state, UpdateState::Available(_)) {
+                            root.update_state = UpdateState::Idle;
+                            cx.notify();
+                        } else if root.immersive_menu_open {
                             root.immersive_menu_open = false;
                             cx.notify();
                         } else if root.provider_menu_open {
@@ -1725,6 +1728,10 @@ impl Render for Root {
             .when(
                 self.login_modal_open && self.settings.cookie.trim().is_empty(),
                 |this| this.child(crate::views::login_modal(self, cx)),
+            )
+            .when(
+                matches!(self.update_state, UpdateState::Available(_)),
+                |this| this.child(views::settings::update_dialog(self, cx)),
             )
             .when(self.migu_login_modal_open, |this| {
                 this.child(crate::views::migu_login_modal(self, window, cx))

@@ -22,6 +22,8 @@ const MAX_PACKAGE_SIZE: u64 = 350 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct UpdateRelease {
     pub tag: String,
+    pub notes: String,
+    expected_hash: String,
     pub filename: String,
     package_url: String,
     checksum_url: String,
@@ -182,25 +184,43 @@ fn parse_redirect_tag(location: &str) -> Option<String> {
     version_number(tag).map(|_| tag.to_string())
 }
 
-fn resolve_latest_tag() -> Result<String> {
+fn parse_release(data: &[u8]) -> Result<(String, String)> {
+    let release: serde_json::Value =
+        serde_json::from_slice(data).context("Release 信息不是合法 JSON")?;
+    if release["draft"] != false || release["prerelease"] != false {
+        bail!("未找到正式版本");
+    }
+    let tag = release["tag_name"]
+        .as_str()
+        .filter(|tag| version_number(tag).is_some())
+        .ok_or_else(|| anyhow!("不支持的 Release 版本号"))?;
+    let notes = release["body"].as_str().unwrap_or_default().trim();
+    Ok((tag.to_string(), notes.to_string()))
+}
+
+fn resolve_latest_release() -> Result<(String, String)> {
     // 1. Prefer GitHub web redirect (never hits GitHub REST API 60/hr IP limit)
     if let Ok(resp) = call_get(LATEST_WEB, Duration::from_secs(15), 0) {
         if let Some(location) = resp.header("location") {
             if let Some(tag) = parse_redirect_tag(location) {
-                return Ok(tag);
+                if version_number(&tag) <= version_number(env!("CARGO_PKG_VERSION")) {
+                    return Ok((tag, String::new()));
+                }
+                // Read notes for the exact tag selected by the stable redirect.
+                let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/tags/{tag}");
+                let data = get_bytes(&url, MAX_INFO_SIZE, Duration::from_secs(15))?;
+                let (actual_tag, notes) = parse_release(&data)?;
+                if actual_tag != tag {
+                    bail!("发行版本已变化，请重新检查更新");
+                }
+                return Ok((tag, notes));
             }
         }
     }
 
     // 2. Fallback to GitHub JSON API
     let data = get_bytes(LATEST_API, MAX_INFO_SIZE, Duration::from_secs(15))?;
-    let release: serde_json::Value =
-        serde_json::from_slice(&data).context("Release 信息不是合法 JSON")?;
-    let tag = release["tag_name"]
-        .as_str()
-        .ok_or_else(|| anyhow!("没有可用的 Release 版本号"))?;
-    let _ = version_number(tag).ok_or_else(|| anyhow!("不支持的 Release 版本号"))?;
-    Ok(tag.to_string())
+    parse_release(&data)
 }
 
 fn release_asset_url(tag: &str, name: &str) -> String {
@@ -209,7 +229,7 @@ fn release_asset_url(tag: &str, name: &str) -> String {
 
 pub(crate) fn check_latest() -> Result<Option<UpdateRelease>> {
     let arch = deb_arch()?;
-    let tag = resolve_latest_tag()?;
+    let (tag, notes) = resolve_latest_release()?;
     let latest = version_number(&tag).ok_or_else(|| anyhow!("不支持的 Release 版本号"))?;
     let local =
         version_number(env!("CARGO_PKG_VERSION")).ok_or_else(|| anyhow!("当前软件版本号无效"))?;
@@ -226,9 +246,11 @@ pub(crate) fn check_latest() -> Result<Option<UpdateRelease>> {
     let manifest_bytes = get_bytes(&checksum_url, MAX_INFO_SIZE, Duration::from_secs(20))
         .with_context(|| format!("版本 {tag} 仍在打包或缺少 SHA256SUMS，请稍后再试"))?;
     let manifest = String::from_utf8(manifest_bytes).context("SHA256SUMS 文本无效")?;
-    let _ = expected_sha256(&manifest, &filename)?;
+    let expected_hash = expected_sha256(&manifest, &filename)?;
 
     Ok(Some(UpdateRelease {
+        expected_hash,
+        notes,
         package_url,
         checksum_url,
         filename,
@@ -307,6 +329,9 @@ pub(crate) fn install_with_progress(
     let manifest = String::from_utf8(manifest).context("SHA256SUMS 文本无效")?;
     let expected = expected_sha256(&manifest, &release.filename)?;
 
+    if expected != release.expected_hash {
+        bail!("安装包已变化，请重新检查更新");
+    }
     let temp = tempfile::Builder::new().prefix("sodam-update-").tempdir()?;
     #[cfg(unix)]
     {
@@ -422,6 +447,27 @@ pub(crate) fn restart_current_app() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notes_require_a_stable_release() {
+        let mut release = serde_json::json!({
+            "tag_name": "v1.2.3", "draft": false, "prerelease": false, "body": " Fixes "
+        });
+        assert_eq!(
+            parse_release(release.to_string().as_bytes()).unwrap(),
+            ("v1.2.3".into(), "Fixes".into())
+        );
+        release["body"] = serde_json::Value::Null;
+        assert!(parse_release(release.to_string().as_bytes())
+            .unwrap()
+            .1
+            .is_empty());
+        for flag in ["draft", "prerelease"] {
+            release[flag] = true.into();
+            assert!(parse_release(release.to_string().as_bytes()).is_err());
+            release[flag] = false.into();
+        }
+    }
 
     #[test]
     fn semantic_version_comparison() {

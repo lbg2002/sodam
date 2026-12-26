@@ -2850,11 +2850,10 @@ fn storage_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
 
 fn about_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let version = env!("CARGO_PKG_VERSION");
-    let can_install = matches!(&root.update_state, UpdateState::Available(_));
     let is_installed = matches!(&root.update_state, UpdateState::Installed);
     let in_progress = matches!(
         &root.update_state,
-        UpdateState::Checking | UpdateState::Installing
+        UpdateState::Checking | UpdateState::Installing | UpdateState::Available(_)
     );
     let update_status = match &root.update_state {
         UpdateState::Idle => text(
@@ -3026,12 +3025,10 @@ fn about_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         "about-check-update",
                         if is_installed {
                             text(root, "立即重启应用", "Restart Now")
-                        } else if can_install {
-                            text(root, "下载并安装更新", "Download & Install")
                         } else {
                             text(root, "检查更新", "Check for Updates")
                         },
-                        can_install || is_installed,
+                        is_installed,
                         cx.listener(move |root, _event: &ClickEvent, _window, cx| {
                             if is_installed {
                                 match crate::updater::restart_current_app() {
@@ -3041,8 +3038,6 @@ fn about_view(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                                         cx.notify();
                                     }
                                 }
-                            } else if can_install {
-                                root.install_available_update(cx);
                             } else {
                                 root.check_for_updates(cx);
                             }
@@ -3090,4 +3085,89 @@ mod tests {
             None
         );
     }
+}
+
+pub(crate) fn update_dialog(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let UpdateState::Available(release) = &root.update_state else {
+        return div().into_any_element();
+    };
+    let notes = if release.notes.is_empty() {
+        root.tr("此版本未提供更新说明。").to_string()
+    } else {
+        release.notes.clone()
+    };
+    let card = div()
+        .flex()
+        .flex_col()
+        .w(relative(0.9))
+        .max_w(px(500.0))
+        .max_h(relative(0.9))
+        .p(px(20.0))
+        .gap(px(12.0))
+        .rounded(px(16.0))
+        .bg(theme::surface_elevated())
+        .text_color(theme::text())
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+            "{}   v{} → {}",
+            root.tr("发现新版本"),
+            env!("CARGO_PKG_VERSION"),
+            release.tag
+        )))
+        .child(root.tr("本次更新").to_string())
+        .child(
+            div()
+                .id("update-release-notes")
+                .min_h(px(0.0))
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                .text_size(theme::Text::Small.size())
+                .child(notes),
+        )
+        .child(
+            div()
+                .text_color(theme::text_muted())
+                .text_size(theme::Text::Small.size())
+                .child(
+                    root.tr("将自动下载并校验安装包，安装时需要系统授权。")
+                        .to_string(),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(10.0))
+                .child(action_button(
+                    "update-later",
+                    root.tr("稍后再说").to_string(),
+                    false,
+                    cx.listener(|root, _, _, cx| {
+                        if matches!(root.update_state, UpdateState::Available(_)) {
+                            root.update_state = UpdateState::Idle;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(action_button(
+                    "update-confirm",
+                    root.tr("立即更新").to_string(),
+                    true,
+                    cx.listener(|root, _, _, cx| root.install_available_update(cx)),
+                )),
+        );
+    gpui::deferred(
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .occlude()
+            .bg(gpui::rgba(0x00000077))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card),
+    )
+    .with_priority(3)
+    .into_any_element()
 }

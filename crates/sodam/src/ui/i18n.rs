@@ -942,6 +942,14 @@ impl Language {
             "喜欢这首歌" => "Like Track",
             "已喜欢" => "Liked",
             "立即重启应用" => "Restart Now",
+            "发现新版本" => "Update available",
+            "本次更新" => "Release notes",
+            "此版本未提供更新说明。" => "No release notes were provided.",
+            "稍后再说" => "Later",
+            "立即更新" => "Update now",
+            "将自动下载并校验安装包，安装时需要系统授权。" => {
+                "The package will be downloaded and verified automatically. Installation requires system authorization."
+            }
             "正在准备下载更新安装包…" => "Preparing update download…",
             "音源" => "Provider",
             "标准音质" => "Standard",
